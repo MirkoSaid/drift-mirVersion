@@ -53,6 +53,7 @@ mod tests {
             artists: Vec::new(),
             album: None,
             duration: None,
+            stream_url: None,
         }
     }
 

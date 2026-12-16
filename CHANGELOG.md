@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Thirty-three audio visualizers from Cliamp (`Ctrl-V` toggles, `V` rotates):
+  Bars, BarsDot, ClassicPeak, Columns, Wave, Scope, Retro, Mirror, Pulse,
+  Stereo, Rain, Bricks, Scatter, Matrix, Binary, Sakura, Bubbles, Firework,
+  Heartbeat, ClassicLED, BarsOutline, Flame, Logo, Terrain, Butterfly, Ascii,
+  Firefly, Mosaic, Sand, Geyser, RedSector, YinYang and Ethereal. They occupy
+  the lower half of the right-hand list in every view except the playlist
+  browser. Audio is tapped from the default sink monitor with `parec`, with a
+  synthetic fallback when PulseAudio/PipeWire tools are unavailable. The
+  spectrum colours are named ANSI colours, so the terminal (and therefore the
+  Omarchy theme) paints them.
+- World radio browser on `Shift+R`: browse internet stations by country or
+  genre, search by name, sort by votes/listens/trend/name, and play live
+  HTTP(S) streams directly in mpv. Stations can be queued, saved in playlists
+  and appear in history; downloads remain for YouTube tracks only.
+- The queue panel on the left lists "Up next", with the current song's cover
+  art in its own block below it, top-aligned with the right column's
+  list/visualizer divider; the "♪ Drift" brand is centred above the column.
+
+### Changed
+
+- The decorative bottom equalizer strip was removed; the pause glyph stays in
+  its original place on the Now Playing title row.
+- The song list stays on the right, with its section tabs directly above it,
+  and the queue box now sits on the left on every list view. Drift still opens
+  on the Queue tab by default; lyrics and cover keep their existing
+  full-screen layouts.
+
 ## [1.7.0] - 2026-11-15
 
 ### Added

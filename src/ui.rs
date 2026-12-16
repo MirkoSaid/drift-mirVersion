@@ -1,12 +1,13 @@
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Cell, Clear, Paragraph, Row, Table, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Level, LyricsState, MenuAction, Mode, PlayState, SearchKind, View, NO_KEY};
 use crate::lyrics::Lyrics;
 use crate::model::{fmt_time, Track};
+use crate::radio::{Focus as RadioFocus, Tab as RadioTab};
 use ratatui_image::{Resize, StatefulImage};
 
 /* The three ways lyrics get drawn: the side panel, centered fullscreen, and
@@ -19,6 +20,10 @@ enum LyricsLayout {
 }
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+fn gradient(_t: f64, accent: Color) -> Color {
+    accent
+}
 
 /* Cursor row: accent-colored bold text plus a bar, no filled background. */
 const CURSOR: &str = "▎";
@@ -47,56 +52,106 @@ fn dim() -> Style {
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let artwork_mode = app.mode == Mode::LyricsArtwork;
-    let [top, body, playing] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(4),
-    ])
-    .areas(area);
+    let body;
 
-    if app.mode.is_lyrics() {
+    if app.mode == Mode::Radio {
+        let [top, content, playing] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(4),
+        ])
+        .areas(area);
+        body = content;
+        draw_radio_header(f, app, top);
+        draw_radio(f, app, content);
+        draw_now_playing(f, app, playing);
+    } else if app.mode.is_lyrics() {
+        let [top, content, playing] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(4),
+        ])
+        .areas(area);
+        body = content;
         draw_lyrics_header(f, app, top);
+        let (vis, rest) =
+            split_visualizer(app, content, true).unwrap_or((Rect::default(), content));
         if artwork_mode {
-            let artwork = Rect::new(
-                body.x,
-                body.y,
-                body.width,
-                area.bottom().saturating_sub(body.y),
-            );
-            draw_lyrics_artwork(f, app, artwork);
+            draw_lyrics_artwork(f, app, rest);
         } else {
-            draw_lyrics(f, app, body, LyricsLayout::Full);
+            draw_lyrics(f, app, rest, LyricsLayout::Full);
+        }
+        if !vis.is_empty() {
+            draw_visualizer(f, app, vis);
+        }
+        if !artwork_mode {
+            draw_now_playing(f, app, playing);
         }
     } else {
-        draw_tabs(f, app, top);
-        let list = if app.lyrics_panel && body.width >= 70 {
+        let [top, content, playing] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(4),
+        ])
+        .areas(area);
+        body = content;
+
+        // The queue box sits on the left. The song list keeps the rest of
+        // the window, with its section tabs directly above it.
+        let show_queue = app.queue_sidebar && !app.lyrics_panel && content.width >= 96;
+        let (queue, list_area) = if show_queue {
+            let panel = content.width.saturating_sub(76).clamp(32, 40);
+            let [queue, list] =
+                Layout::horizontal([Constraint::Length(panel), Constraint::Min(40)]).areas(content);
+            (Some(queue), list)
+        } else {
+            (None, content)
+        };
+
+        // The brand keeps the top-left corner; the tabs start exactly where
+        // the song list starts, above it.
+        let header_left = queue.map_or(10, |queue| queue.width);
+        let [brand, tabs] =
+            Layout::horizontal([Constraint::Length(header_left), Constraint::Min(0)]).areas(top);
+        draw_brand(f, app, brand);
+        draw_tabs(f, app, tabs);
+
+        let list = if app.lyrics_panel && list_area.width >= 70 {
             let [list, side] =
-                Layout::horizontal([Constraint::Min(40), Constraint::Percentage(40)]).areas(body);
+                Layout::horizontal([Constraint::Min(40), Constraint::Percentage(40)])
+                    .areas(list_area);
             draw_lyrics(f, app, side, LyricsLayout::Panel);
             list
-        } else if body.width >= 100
-            && app.queue_sidebar
-            && matches!(
-                app.view,
-                View::Results | View::RecentlyPlayed | View::MostPlayed
-            )
-        {
-            let [list, side] =
-                Layout::horizontal([Constraint::Min(50), Constraint::Length(32)]).areas(body);
-            draw_queue_sidebar(f, app, side);
-            list
         } else {
-            body
+            list_area
         };
+
+        let browser = app.view == View::Playlists && !app.in_playlist();
+        let (vis, list_draw) =
+            split_visualizer(app, list, !browser).unwrap_or((Rect::default(), list));
         match app.view {
-            View::Results => draw_tracks(f, app, list, View::Results),
-            View::Queue => draw_tracks(f, app, list, View::Queue),
-            View::Playlists => draw_playlists(f, app, list),
-            View::RecentlyPlayed => draw_history(f, app, list, false),
-            View::MostPlayed => draw_history(f, app, list, true),
+            View::Results => draw_tracks(f, app, list_draw, View::Results),
+            View::Queue if queue.is_some() => draw_tracks(f, app, list_draw, View::Queue),
+            View::Queue => draw_queue(f, app, list_draw),
+            View::Playlists => draw_playlists(f, app, list_draw),
+            View::RecentlyPlayed => draw_history(f, app, list_draw, false),
+            View::MostPlayed => draw_history(f, app, list_draw, true),
         }
-    }
-    if !artwork_mode {
+        if !vis.is_empty() {
+            draw_visualizer(f, app, vis);
+        }
+        if let Some(queue) = queue {
+            // The queue keeps the top of the column and the cover gets its own
+            // block below it, split at the same line as the song list and the
+            // visualizer on the right.
+            match queue_and_cover(queue) {
+                Some((up_next, cover)) => {
+                    draw_queue_panel(f, app, up_next);
+                    draw_cover_panel(f, app, cover);
+                }
+                None => draw_queue_panel(f, app, queue),
+            }
+        }
         draw_now_playing(f, app, playing);
     }
     if app.mode == Mode::Command {
@@ -144,51 +199,85 @@ fn hints(items: &[(&str, &str)], width: u16) -> Option<Line<'static>> {
     (len + 4 <= width as usize).then(|| Line::from(spans).right_aligned())
 }
 
+fn draw_brand(f: &mut Frame, app: &App, area: Rect) {
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" ♪ ", Style::new().fg(app.accent)),
+            Span::styled("Drift", Style::new().fg(app.accent).bold()),
+        ]))
+        .alignment(Alignment::Center),
+        area,
+    );
+}
+
 fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
     let activity = match (&app.busy, &app.download_status) {
         (Some(busy), Some(download)) => Some(format!("{busy} · {download}")),
         (busy, download) => busy.as_ref().or(download.as_ref()).cloned(),
     };
-    let [name, tabs, right] = Layout::horizontal([
-        Constraint::Length(10),
-        Constraint::Min(10),
-        Constraint::Length(
-            activity
-                .as_ref()
-                .map_or(0, |b| b.chars().count() as u16 + 5),
-        ),
-    ])
-    .areas(area);
+    let activity_width = activity
+        .as_ref()
+        .map_or(0, |b| b.chars().count() as u16 + 4);
+    let tabs_width = area.width.saturating_sub(activity_width) as usize;
 
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(" ♪ ", Style::new().fg(app.accent)),
-            Span::styled("Drift", Style::new().fg(app.accent).bold()),
-        ])),
-        name,
-    );
-
-    let titles = [
+    let full = [
         ("Results", app.results.len()),
         ("Queue", app.queue.len()),
         ("Playlists", app.store.playlists.len()),
         ("Recently Played", app.history_data.entries.len()),
         ("Most Played", app.history_data.entries.len()),
     ];
+    let short = [
+        ("Results", app.results.len()),
+        ("Queue", app.queue.len()),
+        ("Playlists", app.store.playlists.len()),
+        ("Recent", app.history_data.entries.len()),
+        ("Most", app.history_data.entries.len()),
+    ];
+
     let active = Style::new()
         .fg(app.accent)
         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
-    let mut spans: Vec<Span> = Vec::new();
-    for (i, (title, count)) in titles.into_iter().enumerate() {
-        spans.push(Span::raw("  "));
-        if i == app.view.idx() {
-            spans.push(Span::styled(format!("{title} {count}"), active));
-        } else {
-            spans.push(Span::styled(title, Style::new().fg(Color::Gray)));
-            spans.push(Span::styled(format!(" {count}"), dim()));
+    let build = |titles: &[(&str, usize)], counts: bool| -> Option<Vec<Span<'static>>> {
+        let mut spans: Vec<Span> = Vec::new();
+        let mut len = 0usize;
+        for (i, (title, count)) in titles.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::raw("  "));
+                len += 2;
+            }
+            if i == app.view.idx() {
+                let text = if counts {
+                    format!("{title} {count}")
+                } else {
+                    (*title).to_string()
+                };
+                len += text.chars().count();
+                spans.push(Span::styled(text, active));
+            } else {
+                len += title.chars().count();
+                spans.push(Span::styled(
+                    (*title).to_string(),
+                    Style::new().fg(Color::Gray),
+                ));
+                if counts {
+                    let count = format!(" {count}");
+                    len += count.chars().count();
+                    spans.push(Span::styled(count, dim()));
+                }
+            }
         }
-        spans.push(Span::raw("  "));
-    }
+        (len <= tabs_width).then_some(spans)
+    };
+
+    let spans = build(&full, true)
+        .or_else(|| build(&full, false))
+        .or_else(|| build(&short, true))
+        .or_else(|| build(&short, false))
+        .unwrap_or_default();
+
+    let [tabs, right] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(activity_width)]).areas(area);
     f.render_widget(Paragraph::new(Line::from(spans)), tabs);
 
     if let Some(busy) = &activity {
@@ -200,6 +289,307 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
             right,
         );
     }
+}
+
+fn draw_radio_header(f: &mut Frame, app: &App, area: Rect) {
+    let loading = app.radio_browser.countries_loading
+        || app.radio_browser.tags_loading
+        || app.radio_browser.stations_loading;
+    let mut spans = vec![
+        Span::styled(" ♪ ", Style::new().fg(app.accent)),
+        Span::styled("Drift", Style::new().fg(app.accent).bold()),
+        Span::styled(" · World Radio", Style::new().fg(app.accent).bold()),
+    ];
+    if loading {
+        spans.push(Span::styled(
+            format!("  {}", SPINNER[app.tick % SPINNER.len()]),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn draw_radio(f: &mut Frame, app: &mut App, area: Rect) {
+    let sidebar = (area.width / 3).clamp(22, 36);
+    let [side, main] =
+        Layout::horizontal([Constraint::Length(sidebar), Constraint::Min(16)]).areas(area);
+    let (vis, stations) = split_visualizer(app, main, true).unwrap_or((Rect::default(), main));
+    draw_radio_sidebar(f, app, side);
+    draw_radio_stations(f, app, stations);
+    if !vis.is_empty() {
+        draw_visualizer(f, app, vis);
+    }
+}
+
+fn draw_radio_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
+    let focused = app.radio_browser.focus == RadioFocus::Sidebar;
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(" Radio ")
+        .border_style(Style::new().fg(if focused { app.accent } else { Color::DarkGray }));
+    if let Some(h) = hints(
+        &[("Enter", "browse"), ("Tab", "stations"), ("r", "reload")],
+        area.width,
+    ) {
+        block = block.title_bottom(h);
+    }
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
+
+    let [tabs, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+    let active = Style::new()
+        .fg(app.accent)
+        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    let (countries, tags) = match app.radio_browser.tab {
+        RadioTab::Countries => (active, dim()),
+        RadioTab::Tags => (dim(), active),
+    };
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(" 1 ", Style::new().fg(Color::Yellow)),
+            Span::styled("Countries", countries),
+            Span::raw("  "),
+            Span::styled(" 2 ", Style::new().fg(Color::Yellow)),
+            Span::styled("Genres", tags),
+        ])),
+        tabs,
+    );
+    if list.is_empty() {
+        return;
+    }
+
+    let wide = area.width >= 32;
+    match app.radio_browser.tab {
+        RadioTab::Countries => {
+            if app.radio_browser.countries.is_empty() {
+                let message = if app.radio_browser.countries_loading {
+                    "Loading countries…"
+                } else {
+                    "No countries yet — press r"
+                };
+                return empty_hint(f, Block::default(), list, &[message]);
+            }
+            let rows: Vec<Row<'static>> = app
+                .radio_browser
+                .countries
+                .iter()
+                .map(|country| {
+                    let count = country.station_count.to_string();
+                    if wide {
+                        Row::new(vec![
+                            Cell::from(country.region.clone()).style(dim()),
+                            Cell::from(country.name.clone()),
+                            Cell::from(count).style(dim()),
+                        ])
+                    } else {
+                        Row::new(vec![
+                            Cell::from(format!("{} · {}", country.region, country.name)),
+                            Cell::from(count).style(dim()),
+                        ])
+                    }
+                })
+                .collect();
+            let widths = if wide {
+                vec![
+                    Constraint::Length(8),
+                    Constraint::Fill(1),
+                    Constraint::Length(6),
+                ]
+            } else {
+                vec![Constraint::Fill(1), Constraint::Length(6)]
+            };
+            let table = Table::new(rows, widths)
+                .row_highlight_style(selected_style(app.accent))
+                .highlight_symbol(CURSOR);
+            f.render_stateful_widget(table, list, &mut app.radio_browser.country_state);
+        }
+        RadioTab::Tags => {
+            if app.radio_browser.tags.is_empty() {
+                let message = if app.radio_browser.tags_loading {
+                    "Loading genres…"
+                } else {
+                    "No genres yet — press r"
+                };
+                return empty_hint(f, Block::default(), list, &[message]);
+            }
+            let rows: Vec<Row<'static>> = app
+                .radio_browser
+                .tags
+                .iter()
+                .map(|tag| {
+                    Row::new(vec![
+                        Cell::from(tag.name.clone()),
+                        Cell::from(tag.station_count.to_string()).style(dim()),
+                    ])
+                })
+                .collect();
+            let table = Table::new(rows, [Constraint::Fill(1), Constraint::Length(6)])
+                .row_highlight_style(selected_style(app.accent))
+                .highlight_symbol(CURSOR);
+            f.render_stateful_widget(table, list, &mut app.radio_browser.tag_state);
+        }
+    }
+}
+
+fn draw_radio_stations(f: &mut Frame, app: &mut App, area: Rect) {
+    let focused = app.radio_browser.focus == RadioFocus::Stations;
+    let label = app.radio_browser.filter.label();
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(Line::from(vec![
+            Span::styled(" Stations ", Style::new().fg(app.accent).bold()),
+            Span::styled("· ", dim()),
+            Span::styled(label, Style::new().fg(Color::White)),
+        ]))
+        .border_style(Style::new().fg(if focused { app.accent } else { Color::DarkGray }));
+    let hint = if app.radio_browser.searching {
+        &[("Enter", "search"), ("Esc", "cancel")][..]
+    } else if focused {
+        &[
+            ("Enter", "play"),
+            ("a", "queue"),
+            ("/", "search"),
+            ("s", "sort"),
+            ("r", "refresh"),
+            ("Esc", "close"),
+        ][..]
+    } else {
+        &[
+            ("Enter", "browse"),
+            ("1 2", "browse by"),
+            ("Tab", "stations"),
+            ("r", "reload"),
+            ("Esc", "close"),
+        ][..]
+    };
+    if let Some(h) = hints(hint, area.width) {
+        block = block.title_bottom(h);
+    }
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let (search, list) = if app.radio_browser.searching {
+        let [search, list] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+        (Some(search), list)
+    } else {
+        (None, inner)
+    };
+    if let Some(search) = search {
+        let mut spans = vec![Span::styled(" / ", Style::new().fg(app.accent).bold())];
+        if app.radio_browser.search_buf.is_empty() {
+            spans.push(Span::styled("search stations…", dim()));
+        } else {
+            spans.push(Span::styled(
+                app.radio_browser.search_buf.clone(),
+                Style::new().fg(Color::White),
+            ));
+        }
+        spans.push(Span::styled("█", Style::new().fg(app.accent)));
+        f.render_widget(Paragraph::new(Line::from(spans)), search);
+    }
+    if list.is_empty() {
+        return;
+    }
+    if app.radio_browser.stations.is_empty() {
+        let message = if app.radio_browser.stations_loading {
+            "Asking the radio directory…"
+        } else {
+            "Pick a country or genre, or press / to search"
+        };
+        return empty_hint(f, Block::default(), list, &[message]);
+    }
+
+    let playing = app
+        .now_track()
+        .filter(|_| app.play_state != PlayState::Stopped)
+        .map(|track| track.id.clone());
+    let wide = area.width >= 88;
+    let mid = area.width >= 60;
+    let rows: Vec<Row<'static>> = app
+        .radio_browser
+        .stations
+        .iter()
+        .enumerate()
+        .map(|(i, station)| {
+            let marker = match playing.as_deref() {
+                Some(id) if id == station.url => match app.play_state {
+                    PlayState::Paused => "⏸",
+                    PlayState::Loading => "…",
+                    _ => "▶",
+                },
+                _ => " ",
+            };
+            let mut cells = vec![Cell::from(marker)];
+            if wide {
+                cells.push(Cell::from(format!("{:>3}", i + 1)).style(dim()));
+            }
+            cells.push(Cell::from(station.name.clone()));
+            if wide || mid {
+                let country = if station.country.is_empty() {
+                    "—".into()
+                } else {
+                    station.country.clone()
+                };
+                cells.push(Cell::from(country).style(dim()));
+            }
+            if wide {
+                let tags = if station.tags.is_empty() {
+                    "—".into()
+                } else {
+                    station
+                        .tags
+                        .split(',')
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                cells.push(Cell::from(tags).style(dim()));
+            }
+            let bitrate = if station.bitrate > 0 {
+                format!("{}k", station.bitrate)
+            } else {
+                "—".into()
+            };
+            cells.push(Cell::from(bitrate).style(dim()));
+            let row = Row::new(cells);
+            if playing.as_deref() == Some(station.url.as_str()) {
+                row.style(Style::new().fg(Color::Green).add_modifier(Modifier::BOLD))
+            } else {
+                row
+            }
+        })
+        .collect();
+    let mut widths = vec![Constraint::Length(2)];
+    let mut header = vec![""];
+    if wide {
+        widths.push(Constraint::Length(4));
+        header.push("#");
+    }
+    widths.push(Constraint::Fill(3));
+    header.push("Station");
+    if wide || mid {
+        widths.push(Constraint::Fill(2));
+        header.push("Country");
+    }
+    if wide {
+        widths.push(Constraint::Fill(2));
+        header.push("Tags");
+    }
+    widths.push(Constraint::Length(7));
+    header.push("kbps");
+
+    let mut table = Table::new(rows, widths)
+        .column_spacing(1)
+        .row_highlight_style(selected_style(app.accent))
+        .highlight_symbol(CURSOR);
+    if list.height >= 4 {
+        table = table.header(Row::new(header).style(header_style()));
+    }
+    f.render_stateful_widget(table, list, &mut app.radio_browser.station_state);
 }
 
 fn playing_marker(app: &App) -> Option<(String, &'static str)> {
@@ -348,6 +738,152 @@ fn draw_tracks(f: &mut Frame, app: &mut App, area: Rect, view: View) {
     f.render_stateful_widget(table, area, &mut app.states[idx]);
 }
 
+/* The Queue tab shows the current song first: title, artist and "Up next",
+then its cover at the bottom. Very short windows fall back to the
+plain track table so there is still room for the list. */
+fn draw_queue(f: &mut Frame, app: &mut App, area: Rect) {
+    let art_h = queue_art_height(area);
+    if art_h == 0 {
+        return draw_tracks(f, app, area, View::Queue);
+    }
+
+    let mut block = Block::bordered()
+        .title(format!(" Queue ({}) ", app.queue.len()))
+        .border_style(Style::new().fg(app.accent));
+    if !app.queue.is_empty() {
+        let keys: &[(&str, &str)] = &[
+            ("⏎", "play"),
+            ("x", "remove"),
+            ("J/K", "move"),
+            ("G", "menu"),
+            ("?", "help"),
+        ];
+        if let Some(h) = hints(keys, area.width) {
+            block = block.title_bottom(h);
+        }
+    }
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if inner.height < 7 || inner.width < 8 {
+        return;
+    }
+
+    let [title_row, artist_row, _, _, up_next_label, up_next, art] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(art_h),
+    ])
+    .areas(inner);
+
+    draw_queue_now_playing(f, app, title_row, artist_row, art);
+    f.render_widget(
+        Paragraph::new(Line::styled(" Up next", header_style())),
+        up_next_label,
+    );
+    draw_up_next(f, app, up_next);
+}
+
+/* Size of the cover inside the queue box. It keeps a square shape and
+leaves at least a few rows for "Up next" above it. 0 means "no cover". */
+fn queue_art_height(area: Rect) -> u16 {
+    let inner_h = area.height.saturating_sub(2);
+    let inner_w = area.width.saturating_sub(2);
+    let art = inner_h
+        .saturating_sub(9)
+        .min(inner_w.saturating_sub(4) / 2)
+        .min(16);
+    if art < 4 {
+        0
+    } else {
+        art
+    }
+}
+
+fn draw_queue_now_playing(
+    f: &mut Frame,
+    app: &mut App,
+    title_row: Rect,
+    artist_row: Rect,
+    art: Rect,
+) {
+    let Some(track) = app.now_track().cloned() else {
+        f.render_widget(
+            Paragraph::new("Nothing playing")
+                .alignment(Alignment::Center)
+                .style(Style::new().fg(Color::Gray).bold()),
+            title_row,
+        );
+        f.render_widget(
+            Paragraph::new("Press / to search, then ⏎ to play")
+                .alignment(Alignment::Center)
+                .style(dim()),
+            artist_row,
+        );
+        return;
+    };
+
+    let active = app.play_state != PlayState::Stopped;
+    f.render_widget(
+        Paragraph::new(truncate_cells(&track.title, title_row.width as usize))
+            .alignment(Alignment::Center)
+            .style(if active {
+                Style::new().fg(Color::White).bold()
+            } else {
+                Style::new().fg(Color::Gray).bold()
+            }),
+        title_row,
+    );
+
+    let by_line = track_byline(&track);
+    f.render_widget(
+        Paragraph::new(truncate_cells(&by_line, artist_row.width as usize))
+            .alignment(Alignment::Center)
+            .style(dim()),
+        artist_row,
+    );
+
+    draw_cover_art(f, app, &track.id, art, art);
+}
+
+/* Artist names plus the album, the same line the queue box shows. */
+fn track_byline(track: &Track) -> String {
+    let mut line = track.artist_names().join(", ");
+    if let Some(album) = track.album.as_deref().filter(|a| !a.is_empty()) {
+        line.push_str(" — ");
+        line.push_str(album);
+    }
+    line
+}
+
+/* Queue rows above the cover. The current song keeps its ▶ marker because
+the table mirrors the whole queue, not only the rows after it. */
+fn draw_up_next(f: &mut Frame, app: &mut App, area: Rect) {
+    if area.width < 10 || area.height == 0 {
+        return;
+    }
+    if app.queue.is_empty() {
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::styled("No queued tracks.", dim()),
+                Line::styled("Press / to search, then a to queue songs.", dim()),
+            ])
+            .alignment(Alignment::Center),
+            area,
+        );
+        return;
+    }
+
+    let now = playing_marker(app);
+    let playing = now.as_ref().map(|(id, marker)| (id.as_str(), *marker));
+    let rows = track_rows(&app.queue, playing, false);
+    let table = track_table(rows, false, Block::default(), app.accent);
+    f.render_stateful_widget(table, area, &mut app.states[View::Queue.idx()]);
+}
+
 fn clipped(text: &str, width: usize) -> String {
     if text.chars().count() <= width {
         return text.to_string();
@@ -358,45 +894,83 @@ fn clipped(text: &str, width: usize) -> String {
     text.chars().take(width - 1).collect::<String>() + "…"
 }
 
-fn draw_queue_sidebar(f: &mut Frame, app: &App, area: Rect) {
+fn draw_queue_panel(f: &mut Frame, app: &mut App, area: Rect) {
+    // No bottom border: the cover block right below opens with that line, so
+    // the two boxes share one divider instead of drawing two of them.
     let mut block = Block::bordered()
+        .borders(Borders::TOP | Borders::LEFT | Borders::RIGHT)
         .title(format!(" Queue ({}) ", app.queue.len()))
         .border_style(Style::new().fg(app.accent));
     if let Some(h) = hints(&[("gq", "full queue")], area.width) {
-        block = block.title_bottom(h);
+        block = block.title_top(h.alignment(Alignment::Right));
     }
 
     let inner = block.inner(area);
     f.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 {
+    if inner.width == 0 || inner.height < 2 {
         return;
     }
 
+    let current = app.now_track().cloned();
     let text_width = inner.width.saturating_sub(1) as usize;
-    let mut lines = Vec::new();
-    let current = app.now_track();
-    if let Some(track) = current {
-        let label = if app.play_state == PlayState::Stopped {
-            " Selected"
-        } else {
-            " Now playing"
-        };
-        lines.push(Line::styled(label, Style::new().fg(app.accent).bold()));
-        lines.push(Line::styled(
-            format!("  {}", clipped(&track.title, text_width.saturating_sub(2))),
-            Style::new().fg(Color::White).bold(),
-        ));
-        lines.push(Line::styled(
-            format!("  {}", clipped(&track.artist, text_width.saturating_sub(2))),
-            dim(),
-        ));
-    } else {
-        lines.push(Line::styled(" Nothing playing", dim()));
+    let [label, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+    f.render_widget(
+        Paragraph::new(Line::styled(" Up next", header_style())),
+        label,
+    );
+    f.render_widget(
+        Paragraph::new(queue_up_next_lines(app, current.as_ref(), text_width))
+            .wrap(Wrap { trim: true }),
+        list,
+    );
+}
+
+/* Split the queue column so the cover block starts exactly on the song list's
+bottom border, the same line where the visualizer starts on the right. */
+fn queue_and_cover(area: Rect) -> Option<(Rect, Rect)> {
+    if area.height < 6 {
+        return None;
     }
+    let band = (area.height / 2).clamp(2, 16);
+    let cover_h = (band + 1).min(area.height.saturating_sub(1));
+    let [up_next, cover] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(cover_h)]).areas(area);
+    Some((up_next, cover))
+}
 
-    lines.push(Line::raw(""));
-    lines.push(Line::styled(" Up next", header_style()));
+/* The current cover in its own block under the queue. The art keeps its
+square shape and is centred, using every row the block can spare. */
+fn draw_cover_panel(f: &mut Frame, app: &mut App, area: Rect) {
+    let block = Block::bordered().border_style(Style::new().fg(app.accent));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
+    match app.now_track().cloned() {
+        Some(track) => draw_cover_art(f, app, &track.id, inner, inner),
+        None => {
+            let [_, line, _] = Layout::vertical([
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Min(1),
+            ])
+            .areas(inner);
+            f.render_widget(
+                Paragraph::new("Nothing playing")
+                    .alignment(Alignment::Center)
+                    .style(dim()),
+                line,
+            );
+        }
+    }
+}
 
+fn queue_up_next_lines(
+    app: &App,
+    current: Option<&Track>,
+    text_width: usize,
+) -> Vec<Line<'static>> {
     let current_queue_index = app.current.filter(|&i| {
         app.queue
             .get(i)
@@ -409,12 +983,8 @@ fn draw_queue_sidebar(f: &mut Frame, app: &App, area: Rect) {
         .enumerate()
         .filter(|(i, _)| current_queue_index.is_none_or(|current| *i > current));
 
-    let mut shown = 0usize;
+    let mut lines = Vec::new();
     for (i, track) in upcoming {
-        if lines.len() >= inner.height as usize {
-            break;
-        }
-        shown += 1;
         lines.push(Line::from(vec![
             Span::styled(format!(" {:>2} ", i + 1), dim()),
             Span::styled(
@@ -423,11 +993,10 @@ fn draw_queue_sidebar(f: &mut Frame, app: &App, area: Rect) {
             ),
         ]));
     }
-    if shown == 0 {
+    if lines.is_empty() {
         lines.push(Line::styled(" No queued tracks", dim()));
     }
-
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
+    lines
 }
 
 fn draw_history(f: &mut Frame, app: &mut App, area: Rect, most_played: bool) {
@@ -643,32 +1212,35 @@ fn draw_playlists(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-const BARS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-
-fn gradient(_t: f64, accent: Color) -> Color {
-    accent
+/// Split `area` into the visualizer panel and what stays of the list below.
+/// Callers pass whether the current screen has a navigable list panel: the
+/// playlist browser shows a preview there instead, so it opts out.
+fn split_visualizer(app: &App, area: Rect, allowed: bool) -> Option<(Rect, Rect)> {
+    if !allowed || !app.visualizer.enabled || area.width < 8 || area.height < 6 {
+        return None;
+    }
+    let height = (area.height / 2).clamp(2, 16);
+    let [rest, vis] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(height)]).areas(area);
+    Some((vis, rest))
 }
 
-fn equalizer(app: &App, n: usize) -> Vec<Span<'static>> {
-    let t = app.tick as f64;
-    (0..n)
-        .map(|i| {
-            let x = i as f64;
-            let level = match app.play_state {
-                PlayState::Playing => {
-                    let v = ((t * 0.45 + x * 1.3).sin() + (t * 0.23 + x * 2.1).sin()) / 4.0 + 0.5;
-                    (v.clamp(0.0, 1.0) * 7.0).round() as usize
-                }
-                _ => 0,
-            };
-            let color = if app.play_state == PlayState::Playing {
-                gradient(x / n as f64, app.accent)
-            } else {
-                Color::DarkGray
-            };
-            Span::styled(BARS[level], Style::new().fg(color))
-        })
-        .collect()
+fn draw_visualizer(f: &mut Frame, app: &mut App, area: Rect) {
+    let mut block = Block::bordered()
+        .title(format!(" Visualizer · {} ", app.visualizer.mode_name()))
+        .border_style(Style::new().fg(app.accent));
+    if let Some(h) = hints(&[("^V", "toggle"), ("V", "mode")], area.width) {
+        block = block.title_bottom(h);
+    }
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
+    let lines = app
+        .visualizer
+        .render(inner.width as usize, inner.height as usize, app.accent);
+    f.render_widget(Paragraph::new(lines), inner);
 }
 
 fn draw_now_playing(f: &mut Frame, app: &App, area: Rect) {
@@ -748,10 +1320,7 @@ fn draw_now_playing(f: &mut Frame, app: &App, area: Rect) {
             format!("{}      ", SPINNER[app.tick % SPINNER.len()]),
             Style::new().fg(Color::Yellow),
         )),
-        PlayState::Playing => {
-            spans.extend(equalizer(app, 6));
-            spans.push(Span::raw(" "));
-        }
+        PlayState::Playing => spans.push(Span::raw("      ")),
         PlayState::Paused => {
             spans.push(Span::styled("⏸ ", Style::new().fg(Color::Yellow)));
             spans.push(Span::raw("     "));
@@ -776,15 +1345,24 @@ fn draw_now_playing(f: &mut Frame, app: &App, area: Rect) {
     }
     f.render_widget(Paragraph::new(Line::from(spans)), title_area);
 
-    let left = format!(" {} ", fmt_time(app.position));
-    let right = format!(
-        " {} ",
-        if app.duration > 0.0 {
-            fmt_time(app.duration)
-        } else {
-            "--:--".into()
-        }
-    );
+    let live = app.now_track().is_some_and(Track::is_stream);
+    let left = if live {
+        " LIVE ".to_string()
+    } else {
+        format!(" {} ", fmt_time(app.position))
+    };
+    let right = if live {
+        String::new()
+    } else {
+        format!(
+            " {} ",
+            if app.duration > 0.0 {
+                fmt_time(app.duration)
+            } else {
+                "--:--".into()
+            }
+        )
+    };
     let bar_w = (l2.width as usize).saturating_sub(left.chars().count() + right.chars().count());
     let ratio = if app.duration > 0.0 {
         (app.position / app.duration).clamp(0.0, 1.0)
@@ -794,7 +1372,12 @@ fn draw_now_playing(f: &mut Frame, app: &App, area: Rect) {
     let head = ((ratio * bar_w as f64) as usize).min(bar_w.saturating_sub(1));
     let mut line = vec![Span::styled(left, Style::new().fg(Color::Gray))];
     for i in 0..bar_w {
-        line.push(if !active || app.duration <= 0.0 {
+        line.push(if live {
+            Span::styled(
+                "━",
+                Style::new().fg(gradient(i as f64 / bar_w.max(1) as f64, app.accent)),
+            )
+        } else if !active || app.duration <= 0.0 {
             Span::styled("─", dim())
         } else if i < head {
             Span::styled(
@@ -977,7 +1560,12 @@ fn draw_cover_art(f: &mut Frame, app: &mut App, track_id: &str, art: Rect, colum
     if art.is_empty() {
         return;
     }
-    let message = if app.cover_loading || !fresh {
+    let live = app
+        .now_track()
+        .is_some_and(|track| track.is_stream() && track.id == track_id);
+    let message = if live {
+        "Live radio"
+    } else if app.cover_loading || !fresh {
         "Loading cover…"
     } else {
         "Cover art unavailable"
@@ -1473,6 +2061,7 @@ const CMD_INFO: &[(&str, &str)] = &[
     ),
     ("playlist", "search YouTube Music playlists"),
     ("lyrics", "show or hide the lyrics panel"),
+    ("worldradio", "open the world radio browser"),
     ("help", "show key bindings"),
 ];
 
@@ -1772,6 +2361,7 @@ const HELP_START: HelpEntries = &[
     ("Enter", "play the selected row"),
     ("Space", "pause / resume"),
     ("a", "add the selected song to the queue"),
+    ("R", "open the world radio browser"),
     ("G", "open the song menu"),
     (":", "command palette (see the Commands page)"),
     ("?", "open this help"),
@@ -1790,7 +2380,7 @@ const HELP_NAV: HelpEntries = &[
     ("gg  ge  Home  End", "top / bottom (5gg or 5ge → row 5)"),
     ("Ctrl-d  Ctrl-u", "half page down / up"),
     ("Tab  S-Tab", "cycle Results / Queue / Playlists / History"),
-    ("Q", "show or hide the queue sidebar"),
+    ("Q", "show or hide the queue panel"),
     (
         "gr  gq  gp  gh  gm",
         "jump to Results / Queue / Playlists / Recent / Most Played",
@@ -1808,6 +2398,10 @@ const HELP_PLAY: HelpEntries = &[
     ("h l  / ← →", "seek -5s / +5s (counts: 6l)"),
     ("+  -", "volume up / down"),
     ("s  r", "toggle shuffle / cycle repeat"),
+    (
+        "Ctrl-V  V",
+        "toggle the audio visualizer / rotate its 33 modes (audio from the system monitor)",
+    ),
     (
         "L  F",
         "lyrics panel / cycle fullscreen lyrics + cover (Esc closes)",
@@ -1828,6 +2422,14 @@ const HELP_PLAY: HelpEntries = &[
         "gs  or  :similar",
         "radio: load songs similar to the selected one and start playing them",
     ),
+    ("WORLD RADIO  ( R )", "#"),
+    ("R  Esc", "open / close the world radio browser"),
+    ("1  2", "browse countries or genres"),
+    ("j k  Tab  ← →", "move / switch between the two panes"),
+    ("Enter", "browse a country or genre; play a station"),
+    ("/", "search stations by name"),
+    ("s  r", "change sort order / refresh"),
+    ("a", "queue the highlighted station"),
 ];
 
 const HELP_LIBRARY: HelpEntries = &[
@@ -1906,8 +2508,16 @@ const HELP_CMDS: HelpEntries = &[
     (":import URL", "load a YouTube / YT Music playlist"),
     (":artist", "same as ga"),
     (":similar", "same as gs (also :radio)"),
+    (
+        ":worldradio",
+        "open the world radio browser (also :stations)",
+    ),
     (":album [q]", "same as gb, or search albums"),
     (":lyrics", "same as L"),
+    (
+        ":visualizer  :vismode",
+        "toggle visualizer / next mode (aliases :vis, :visualizermode)",
+    ),
     (":quit  (or q, Ctrl-c)", ""),
 ];
 
@@ -2191,6 +2801,7 @@ fn draw_help(f: &mut Frame, app: &mut App, area: Rect) {
 mod tests {
     use super::*;
     use crate::app::App;
+    use crate::radio::{Country, Filter, Station, Tag};
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::Terminal;
@@ -2235,6 +2846,271 @@ mod tests {
             .all(|span| span.style.bg.is_none()));
     }
 
+    #[test]
+    fn visualizer_uses_lower_half_and_pause_symbol_stays() {
+        let _guard = crate::app::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("drift-vis-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("DRIFT_CONFIG_DIR", &dir);
+        std::env::set_var("DRIFT_STATE_DIR", &dir);
+
+        let track = Track {
+            id: "aaaaaaaaaaa".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            artists: Vec::new(),
+            album: None,
+            duration: Some(100),
+            stream_url: None,
+        };
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::new(tx);
+        app.results = vec![track.clone()];
+        app.queue = vec![track];
+        app.current = Some(0);
+        app.play_state = PlayState::Paused;
+        app.visualizer.mode = 0;
+
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let pause_column = |term: &Terminal<TestBackend>| {
+            let buffer = term.backend().buffer();
+            (0..100)
+                .find(|&x| (0..24).any(|y| buffer[(x, y)].symbol() == "⏸"))
+                .expect("pause symbol missing")
+        };
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let original_pause_x = pause_column(&term);
+
+        app.visualizer.enabled = true;
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert_eq!(pause_column(&term), original_pause_x, "pause symbol moved");
+        let buffer = term.backend().buffer();
+        let row_text = |term: &Terminal<TestBackend>, y: u16| -> String {
+            let b = term.backend().buffer();
+            (0..100).map(|x| b[(x, y)].symbol()).collect()
+        };
+        let title_y = (0..24)
+            .find(|&y| row_text(&term, y as u16).contains("Visualizer ·"))
+            .expect("visualizer title missing");
+        assert!(
+            title_y >= 11,
+            "visualizer is not in the lower half: y={title_y}"
+        );
+        let rendered = text(&term);
+        assert!(
+            rendered.contains("Song"),
+            "list should remain above it: {rendered}"
+        );
+        let bottom_baseline = (0..100)
+            .filter(|&x| buffer[(x, 23)].symbol() == "▁")
+            .count();
+        assert_eq!(bottom_baseline, 0, "old bottom strip is still drawn");
+
+        app.visualizer.next_mode();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(text(&term).contains("Visualizer · BarsDot"));
+
+        // The playlist browser is the one screen without a navigable list.
+        app.view = View::Playlists;
+        app.store.playlists.insert("mix".into(), vec![]);
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(!text(&term).contains("Visualizer ·"));
+        app.open = Some("mix".into());
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(text(&term).contains("Visualizer ·"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn radio_browser_renders() {
+        let _guard = crate::app::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("drift-radio-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("DRIFT_CONFIG_DIR", &dir);
+        std::env::set_var("DRIFT_STATE_DIR", &dir);
+
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::new(tx);
+        app.mode = Mode::Radio;
+        app.radio_browser.countries = vec![Country {
+            name: "Norway".into(),
+            code: "NO".into(),
+            region: "Europe".into(),
+            station_count: 42,
+        }];
+        app.radio_browser.country_state.select(Some(0));
+        app.radio_browser.tags = vec![Tag {
+            name: "jazz".into(),
+            station_count: 12,
+        }];
+        app.radio_browser.stations = vec![Station {
+            name: "Good FM".into(),
+            url: "https://radio.example/live".into(),
+            country: "Norway".into(),
+            country_code: "NO".into(),
+            state: "Oslo".into(),
+            tags: "jazz, smooth".into(),
+            codec: "MP3".into(),
+            bitrate: 128,
+            votes: 10,
+            homepage: String::new(),
+        }];
+        app.radio_browser.station_state.select(Some(0));
+        app.radio_browser.filter = Filter::Country {
+            code: "NO".into(),
+            name: "Norway".into(),
+        };
+
+        let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let screen = text(&term);
+        assert!(screen.contains("World Radio"));
+        assert!(screen.contains("Countries"));
+        assert!(screen.contains("Genres"));
+        assert!(screen.contains("Europe"));
+        assert!(screen.contains("Norway"));
+        assert!(screen.contains("Stations"));
+        assert!(screen.contains("Good FM"));
+        assert!(screen.contains("128k"));
+
+        app.radio_browser.searching = true;
+        app.radio_browser.search_buf = "jazz".into();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        assert!(text(&term).contains("jazz"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn check_queue_layout(app: &mut App) {
+        app.view = View::Queue;
+        app.mode = Mode::Normal;
+        app.status = None;
+        app.queue = vec![
+            Track {
+                id: "aaaaaaaaaaa".into(),
+                title: "Queue Song".into(),
+                artist: "Queue Artist".into(),
+                artists: Vec::new(),
+                album: Some("Queue Album".into()),
+                duration: Some(200),
+                stream_url: None,
+            },
+            Track {
+                id: "bbbbbbbbbbb".into(),
+                title: "Next Song".into(),
+                artist: "Next Artist".into(),
+                artists: Vec::new(),
+                album: None,
+                duration: Some(100),
+                stream_url: None,
+            },
+        ];
+        app.current = Some(0);
+        app.play_state = PlayState::Playing;
+        app.cover_id = Some("aaaaaaaaaaa".into());
+        app.cover_thumb = Some(image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0])));
+
+        // At 100 columns the queue panel gets 32 on the left and the list 68.
+        let mut term = Terminal::new(TestBackend::new(100, 28)).unwrap();
+        term.draw(|f| draw(f, app)).unwrap();
+        let screen = text(&term);
+        assert!(screen.contains("Queue Song"));
+        assert!(screen.contains("Up next"));
+        assert!(screen.contains("Next Song"));
+        assert!(screen.contains('▀'));
+
+        let buffer = term.backend().buffer();
+        let left_has = |needle: &str| {
+            (0..28).any(|y| {
+                (0..32)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains(needle)
+            })
+        };
+        assert!(!left_has("Now playing"));
+        assert!(!left_has("Queue Artist"));
+        let find = |x0: u16, x1: u16, needle: &str, term: &Terminal<TestBackend>| {
+            (0..28)
+                .find_map(|y| {
+                    let row: String = (x0..x1).map(|x| buffer[(x, y)].symbol()).collect();
+                    row.find(needle).map(|x| (x0 as usize + x, y))
+                })
+                .unwrap_or_else(|| panic!("{needle:?} not found in: {}", text(term)))
+        };
+
+        // The brand is back at the top-left; tabs start where the list starts.
+        let (brand_x, brand_y) = find(0, 32, "Drift", &term);
+        assert_eq!(brand_y, 0);
+        assert!(brand_x > 8 && brand_x < 24, "brand x={brand_x}");
+        let (results_x, results_y) = find(32, 100, "Results", &term);
+        assert_eq!((results_x, results_y), (32, 0));
+        let (queue_tab_x, _) = find(32, 100, "Queue 2", &term);
+        assert!(queue_tab_x > results_x);
+
+        // The queue box is on the left, the song list on the right.
+        let (list_title_x, _) = find(32, 100, "Queue Song", &term);
+        assert!(list_title_x >= 32);
+        let (_, up_next_y) = find(0, 32, "Up next", &term);
+        let cover_y = (0..32)
+            .find_map(|x| (1..28).find(|&y| buffer[(x, y)].symbol() == "▀"))
+            .expect("queue panel cover not drawn");
+        assert!(
+            up_next_y <= 3 && up_next_y < cover_y,
+            "up next {up_next_y}, cover {cover_y}"
+        );
+
+        // Short windows drop the panel and fall back to the plain queue table.
+        let mut tiny = Terminal::new(TestBackend::new(60, 14)).unwrap();
+        tiny.draw(|f| draw(f, app)).unwrap();
+        assert!(text(&tiny).contains("Queue Song") && text(&tiny).contains("Queue (2)"));
+
+        // The same queue panel stays on the left on the other tabs.
+        app.view = View::Results;
+        app.results = vec![Track {
+            id: "ddddddddddd".into(),
+            title: "Result Song".into(),
+            artist: "Result Artist".into(),
+            artists: Vec::new(),
+            album: None,
+            duration: Some(100),
+            stream_url: None,
+        }];
+        app.states[View::Results.idx()].select(Some(0));
+        let mut wide = Terminal::new(TestBackend::new(120, 28)).unwrap();
+        wide.draw(|f| draw(f, app)).unwrap();
+        let buffer = wide.backend().buffer();
+        let find = |x0: u16, x1: u16, needle: &str, term: &Terminal<TestBackend>| {
+            (0..28)
+                .find_map(|y| {
+                    let row: String = (x0..x1).map(|x| buffer[(x, y)].symbol()).collect();
+                    row.find(needle).map(|x| (x0 as usize + x, y))
+                })
+                .unwrap_or_else(|| panic!("{needle:?} not found in: {}", text(term)))
+        };
+
+        let (results_x, _) = find(40, 120, "Results 1", &wide);
+        assert_eq!(results_x, 40);
+        let (result_song_x, _) = find(40, 120, "Result Song", &wide);
+        assert!(result_song_x >= 40);
+        let (_, up_next_y) = find(0, 40, "Up next", &wide);
+        let cover_y = (1..28)
+            .find(|&y| (0..40).any(|x| buffer[(x, y)].symbol() == "▀"))
+            .expect("queue panel cover not drawn");
+        assert!(
+            up_next_y <= 3 && up_next_y < cover_y,
+            "up next {up_next_y}, cover {cover_y}"
+        );
+
+        app.view = View::Queue;
+        app.cover_thumb = None;
+    }
+
     fn check_artwork_layout(app: &mut App) {
         app.status = None;
         app.queue = vec![Track {
@@ -2244,6 +3120,7 @@ mod tests {
             artists: vec!["First Artist".into(), "Second Artist".into()],
             album: None,
             duration: Some(90),
+            stream_url: None,
         }];
         app.current = Some(0);
         app.play_state = PlayState::Playing;
@@ -2359,6 +3236,9 @@ mod tests {
 
     #[test]
     fn open_playlist_renders() {
+        let _guard = crate::app::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("drift-ui-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::env::set_var("DRIFT_CONFIG_DIR", &dir);
@@ -2366,6 +3246,8 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel();
         let mut app = App::new(tx);
+        assert_eq!(app.view, View::Queue);
+        check_queue_layout(&mut app);
         let t = |id: &str, title: &str| Track {
             id: id.into(),
             title: title.into(),
@@ -2373,6 +3255,7 @@ mod tests {
             artists: Vec::new(),
             album: None,
             duration: Some(90),
+            stream_url: None,
         };
         app.store.playlists.insert("empty".into(), vec![]);
         app.store.playlists.insert(
@@ -2385,7 +3268,6 @@ mod tests {
         let key = |app: &mut App, c| app.on_key(KeyEvent::new(c, KeyModifiers::NONE));
 
         let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
-        key(&mut app, KeyCode::Tab);
         key(&mut app, KeyCode::Tab);
         term.draw(|f| draw(f, &mut app)).unwrap();
         assert!(text(&term).contains("Playlists"));

@@ -362,6 +362,9 @@ fn download_command(
     audio: &Audio,
     dir: &std::path::Path,
 ) -> Result<Command, String> {
+    if track.is_stream() {
+        return Err("live radio streams can't be downloaded".into());
+    }
     if track.id.len() != 11
         || !track
             .id
@@ -479,6 +482,11 @@ pub fn fetch_audio(id: &str, audio: &Audio) -> Result<PathBuf, String> {
 }
 
 const MPV_DEFAULT_UA: &str = "libmpv";
+
+/// Some radio servers reject libmpv's user agent; a browser-ish one is the
+/// least surprising thing to send to a public stream.
+pub const RADIO_UA: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 const VISION_CLIENT: &str = "visionos";
 const VISION_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 const URL_TTL: Duration = Duration::from_secs(4 * 3600);
@@ -708,7 +716,18 @@ mod tests {
             artists: Vec::new(),
             album: None,
             duration: None,
+            stream_url: None,
         }
+    }
+
+    #[test]
+    fn radio_streams_cannot_be_downloaded() {
+        let mut track = download_test_track();
+        track.id = "https://radio.example/live".into();
+        track.stream_url = Some(track.id.clone());
+        let err = download_command(&track, &Audio::default(), std::path::Path::new("unused"))
+            .unwrap_err();
+        assert_eq!(err, "live radio streams can't be downloaded");
     }
 
     #[test]

@@ -213,6 +213,7 @@ mod tests {
             artists: Vec::new(),
             album: None,
             duration: None,
+            stream_url: None,
         };
         let base: BTreeMap<String, Vec<Track>> = BTreeMap::from([
             ("a".to_string(), vec![t("aaaaaaaaaaa")]),

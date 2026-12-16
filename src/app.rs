@@ -17,8 +17,10 @@ use crate::lyrics::{self, Lyrics};
 use crate::model::{split_artists, Collection, RepeatMode, Track};
 use crate::mpris::{Cmd, Mpris};
 use crate::player::{self, Player, PlayerEvent};
+use crate::radio;
 use crate::session::Session;
 use crate::store::Store;
+use crate::visualizer::Visualizer;
 use crate::ytmusic::{self, Kind, Page};
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
@@ -68,11 +70,27 @@ pub enum AppEvent {
         id: String,
         result: Result<player::Stream, String>,
     },
+    RadioCountries {
+        generation: u64,
+        result: Result<Vec<radio::Country>, String>,
+    },
+    RadioTags {
+        generation: u64,
+        result: Result<Vec<radio::Tag>, String>,
+    },
+    RadioStations {
+        generation: u64,
+        result: Result<Vec<radio::Station>, String>,
+    },
 }
 
 const FIRST_PAGE: usize = 20;
 const NEXT_PAGE: usize = 10;
 const LOAD_AHEAD: usize = 3;
+
+/* Tests that construct App share process-wide config/state environment vars. */
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum View {
@@ -104,7 +122,7 @@ impl View {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Normal,
     Command,
@@ -116,6 +134,7 @@ pub enum Mode {
     Info,
     Lyrics,
     LyricsArtwork,
+    Radio,
 }
 
 impl Mode {
@@ -299,6 +318,11 @@ pub struct App {
     results_gen: u64,
     radio: Vec<Track>,
     on_radio: bool,
+    pub radio_browser: radio::Browser,
+    pub visualizer: Visualizer,
+    radio_countries_gen: u64,
+    radio_tags_gen: u64,
+    radio_stations_gen: u64,
     similar_load: Option<u64>,
     mpris: Option<Mpris>,
     discord: Option<Discord>,
@@ -347,7 +371,7 @@ impl App {
         let discord = Discord::new(&cfg.discord.client_id);
         let owns_session = Session::claim();
         let mut app = App {
-            view: View::Results,
+            view: View::Queue,
             mode: Mode::Normal,
             results: Vec::new(),
             results_title: "Results".into(),
@@ -414,6 +438,11 @@ impl App {
             results_gen: 0,
             radio: Vec::new(),
             on_radio: false,
+            radio_browser: radio::Browser::default(),
+            visualizer: Visualizer::new(),
+            radio_countries_gen: 0,
+            radio_tags_gen: 0,
+            radio_stations_gen: 0,
             similar_load: None,
             mpris,
             discord,
@@ -462,6 +491,7 @@ impl App {
         self.player = None;
         self.mpris = None;
         self.discord = None;
+        self.visualizer.stop();
     }
 
     fn save_session(&mut self, force: bool) -> Result<()> {
@@ -506,7 +536,9 @@ impl App {
 
     pub fn on_tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
-        self.load_more();
+        if self.mode != Mode::Radio {
+            self.load_more();
+        }
         self.sync_lyrics();
         self.sync_cover();
         self.sync_mpris();
@@ -620,6 +652,40 @@ impl App {
         }
     }
 
+    pub fn visualizer_active(&self) -> bool {
+        self.visualizer.enabled && self.play_state == PlayState::Playing
+    }
+
+    pub fn visualizer_tick(&mut self) {
+        self.visualizer.tick(self.play_state == PlayState::Playing);
+    }
+
+    fn toggle_visualizer(&mut self) {
+        let on = self.visualizer.toggle();
+        if on {
+            if self.visualizer.available() {
+                self.info(format!(
+                    "Visualizer: {} · capturing {}",
+                    self.visualizer.mode_name(),
+                    self.visualizer.tap_device
+                ));
+            } else {
+                self.error("Visualizer: parec/pactl unavailable, using synthetic audio");
+            }
+        } else {
+            self.info("Visualizer off");
+        }
+    }
+
+    fn next_visualizer(&mut self) {
+        if !self.visualizer.enabled {
+            self.info("Press ^V to enable the visualizer");
+            return;
+        }
+        self.visualizer.next_mode();
+        self.info(format!("Visualizer: {}", self.visualizer.mode_name()));
+    }
+
     pub fn on_key(&mut self, key: KeyEvent) {
         if key.kind == KeyEventKind::Release {
             return;
@@ -627,6 +693,28 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.should_quit = true;
             return;
+        }
+        // These work from every non-text screen, even when another mode owns
+        // the keyboard. In Normal mode the keymap handles them below.
+        if self.mode != Mode::Normal {
+            let text = matches!(
+                self.mode,
+                Mode::Command | Mode::ArtistPick | Mode::CollectionPick
+            );
+            if !text {
+                let k = Key::from(key);
+                match self.keymap.lookup(&[k]) {
+                    Lookup::Run(Action::Visualizer) => {
+                        self.toggle_visualizer();
+                        return;
+                    }
+                    Lookup::Run(Action::NextVisualizer) => {
+                        self.next_visualizer();
+                        return;
+                    }
+                    _ => {}
+                }
+            }
         }
         match self.mode {
             Mode::Help => self.key_help(key),
@@ -637,6 +725,7 @@ impl App {
             Mode::Menu => self.key_menu(key),
             Mode::Info => self.key_info(key),
             Mode::Lyrics | Mode::LyricsArtwork => self.key_lyrics(key),
+            Mode::Radio => self.key_radio(key),
             Mode::Normal => self.key_normal(key),
         }
     }
@@ -703,9 +792,9 @@ impl App {
             Action::ToggleQueueSidebar => {
                 self.queue_sidebar = !self.queue_sidebar;
                 self.info(if self.queue_sidebar {
-                    "Queue sidebar shown"
+                    "Queue panel shown"
                 } else {
-                    "Queue sidebar hidden"
+                    "Queue panel hidden"
                 });
             }
 
@@ -746,6 +835,9 @@ impl App {
             Action::Download => self.download(DownloadTarget::Current),
             Action::DownloadSelected => self.download(DownloadTarget::Selected),
             Action::DownloadAll => self.download(DownloadTarget::All),
+            Action::Radio => self.open_radio(),
+            Action::Visualizer => self.toggle_visualizer(),
+            Action::NextVisualizer => self.next_visualizer(),
             Action::Help => self.open_help(),
             Action::Quit => self.should_quit = true,
             Action::Back => self.status = None,
@@ -1103,6 +1195,258 @@ impl App {
         self.mode = Mode::Help;
     }
 
+    fn open_radio(&mut self) {
+        self.mode = Mode::Radio;
+        self.radio_browser.searching = false;
+        self.radio_browser.search_buf.clear();
+        if self.radio_browser.countries.is_empty() && !self.radio_browser.countries_loading {
+            self.load_radio_countries();
+        }
+        if self.radio_browser.tab == radio::Tab::Tags
+            && self.radio_browser.tags.is_empty()
+            && !self.radio_browser.tags_loading
+        {
+            self.load_radio_tags();
+        }
+        if self.radio_browser.stations.is_empty() && !self.radio_browser.stations_loading {
+            self.load_radio_stations();
+        }
+        self.info("World radio — 1 countries, 2 genres, / search, Esc closes");
+    }
+
+    fn close_radio(&mut self) {
+        self.mode = Mode::Normal;
+        self.radio_browser.searching = false;
+        self.radio_browser.search_buf.clear();
+    }
+
+    fn load_radio_countries(&mut self) {
+        if self.radio_browser.countries_loading {
+            return;
+        }
+        self.radio_countries_gen += 1;
+        let generation = self.radio_countries_gen;
+        self.radio_browser.countries_loading = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = radio::fetch_countries();
+            let _ = tx.send(AppEvent::RadioCountries { generation, result });
+        });
+    }
+
+    fn load_radio_tags(&mut self) {
+        if self.radio_browser.tags_loading {
+            return;
+        }
+        self.radio_tags_gen += 1;
+        let generation = self.radio_tags_gen;
+        self.radio_browser.tags_loading = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = radio::fetch_tags();
+            let _ = tx.send(AppEvent::RadioTags { generation, result });
+        });
+    }
+
+    fn load_radio_stations(&mut self) {
+        self.radio_stations_gen += 1;
+        let generation = self.radio_stations_gen;
+        let query = self.radio_browser.filter.query(self.radio_browser.sort);
+        self.radio_browser.stations_loading = true;
+        self.radio_browser.stations.clear();
+        self.radio_browser.station_state.select(None);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = radio::search_stations(&query);
+            let _ = tx.send(AppEvent::RadioStations { generation, result });
+        });
+    }
+
+    fn radio_tab(&mut self, tab: radio::Tab) {
+        self.radio_browser.tab = tab;
+        self.radio_browser.focus = radio::Focus::Sidebar;
+        if tab == radio::Tab::Tags
+            && self.radio_browser.tags.is_empty()
+            && !self.radio_browser.tags_loading
+        {
+            self.load_radio_tags();
+        }
+    }
+
+    fn radio_toggle_focus(&mut self) {
+        self.radio_browser.focus = match self.radio_browser.focus {
+            radio::Focus::Sidebar => radio::Focus::Stations,
+            radio::Focus::Stations => radio::Focus::Sidebar,
+        };
+    }
+
+    fn radio_move(&mut self, delta: isize) {
+        match self.radio_browser.focus {
+            radio::Focus::Sidebar => {
+                let len = self.radio_browser.sidebar_len();
+                if len == 0 {
+                    return;
+                }
+                let next = (self.radio_browser.sidebar_selected() as isize)
+                    .saturating_add(delta)
+                    .clamp(0, len as isize - 1) as usize;
+                self.radio_browser.select_sidebar(next);
+            }
+            radio::Focus::Stations => {
+                let len = self.radio_browser.stations.len();
+                if len == 0 {
+                    return;
+                }
+                let current = self.radio_browser.station_state.selected().unwrap_or(0) as isize;
+                let next = current.saturating_add(delta).clamp(0, len as isize - 1) as usize;
+                self.radio_browser.station_state.select(Some(next));
+            }
+        }
+    }
+
+    fn radio_activate(&mut self) {
+        match self.radio_browser.focus {
+            radio::Focus::Sidebar => {
+                let filter = match self.radio_browser.tab {
+                    radio::Tab::Countries => self.radio_browser.selected_country().map(|country| {
+                        radio::Filter::Country {
+                            code: country.code.clone(),
+                            name: country.name.clone(),
+                        }
+                    }),
+                    radio::Tab::Tags => self
+                        .radio_browser
+                        .selected_tag()
+                        .map(|tag| radio::Filter::Tag(tag.name.clone())),
+                };
+                let Some(filter) = filter else {
+                    return self.info("Nothing selected");
+                };
+                self.radio_browser.filter = filter;
+                self.radio_browser.focus = radio::Focus::Stations;
+                self.load_radio_stations();
+            }
+            radio::Focus::Stations => {
+                if let Some(i) = self.radio_browser.station_state.selected() {
+                    self.play_station(i);
+                }
+            }
+        }
+    }
+
+    fn play_station(&mut self, i: usize) {
+        if i >= self.radio_browser.stations.len() {
+            return;
+        }
+        self.radio = self
+            .radio_browser
+            .stations
+            .iter()
+            .map(radio::Station::track)
+            .collect();
+        self.radio_played.clear();
+        self.play_radio(i);
+    }
+
+    fn radio_queue(&mut self) {
+        let Some(station) = self.radio_browser.selected_station() else {
+            return self.error("No station selected");
+        };
+        self.enqueue(station.track());
+    }
+
+    fn radio_refresh(&mut self) {
+        match self.radio_browser.focus {
+            radio::Focus::Sidebar => match self.radio_browser.tab {
+                radio::Tab::Countries => self.load_radio_countries(),
+                radio::Tab::Tags => self.load_radio_tags(),
+            },
+            radio::Focus::Stations => self.load_radio_stations(),
+        }
+    }
+
+    fn radio_search_submit(&mut self) {
+        let query = self.radio_browser.search_buf.trim().to_string();
+        self.radio_browser.searching = false;
+        self.radio_browser.search_buf.clear();
+        self.radio_browser.filter = if query.is_empty() {
+            radio::Filter::Top
+        } else {
+            radio::Filter::Search(query)
+        };
+        self.radio_browser.focus = radio::Focus::Stations;
+        self.load_radio_stations();
+    }
+
+    fn key_radio_search(&mut self, key: KeyEvent) {
+        let ctrl = is_ctrl(&key);
+        match key.code {
+            KeyCode::Esc => {
+                self.radio_browser.searching = false;
+                self.radio_browser.search_buf.clear();
+            }
+            KeyCode::Enter => self.radio_search_submit(),
+            KeyCode::Backspace => {
+                self.radio_browser.search_buf.pop();
+            }
+            KeyCode::Char('u') if ctrl => self.radio_browser.search_buf.clear(),
+            KeyCode::Char('w') if ctrl => {
+                let trimmed = self.radio_browser.search_buf.trim_end().len();
+                let cut = self.radio_browser.search_buf[..trimmed]
+                    .rfind(' ')
+                    .map_or(0, |i| i + 1);
+                self.radio_browser.search_buf.truncate(cut);
+            }
+            KeyCode::Char(c) if !ctrl => self.radio_browser.search_buf.push(c),
+            _ => {}
+        }
+    }
+
+    fn key_radio(&mut self, key: KeyEvent) {
+        if self.radio_browser.searching {
+            return self.key_radio_search(key);
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('R') => self.close_radio(),
+            KeyCode::Char('1') | KeyCode::Char('c') => self.radio_tab(radio::Tab::Countries),
+            KeyCode::Char('2') | KeyCode::Char('t') => self.radio_tab(radio::Tab::Tags),
+            KeyCode::Tab => self.radio_toggle_focus(),
+            KeyCode::Char('h') | KeyCode::Left => self.radio_browser.focus = radio::Focus::Sidebar,
+            KeyCode::Char('l') | KeyCode::Right => {
+                self.radio_browser.focus = radio::Focus::Stations
+            }
+            KeyCode::Char('j') | KeyCode::Down => self.radio_move(1),
+            KeyCode::Char('k') | KeyCode::Up => self.radio_move(-1),
+            KeyCode::PageDown => self.radio_move(10),
+            KeyCode::PageUp => self.radio_move(-10),
+            KeyCode::Char('g') | KeyCode::Home => self.radio_move(isize::MIN),
+            KeyCode::Char('G') | KeyCode::End => self.radio_move(isize::MAX),
+            KeyCode::Enter => self.radio_activate(),
+            KeyCode::Char('/') => {
+                self.radio_browser.searching = true;
+                self.radio_browser.search_buf.clear();
+            }
+            KeyCode::Char('s') => {
+                self.radio_browser.sort = self.radio_browser.sort.next();
+                let label = self.radio_browser.sort.label();
+                self.info(format!("Radio sort: {label}"));
+                self.load_radio_stations();
+            }
+            KeyCode::Char('r') => self.radio_refresh(),
+            KeyCode::Char('a') => self.radio_queue(),
+            KeyCode::Char(' ') => self.toggle_pause(),
+            KeyCode::Char('n') | KeyCode::Char('>') => self.next(),
+            KeyCode::Char('N') | KeyCode::Char('<') => self.prev(),
+            KeyCode::Char('+') | KeyCode::Char('=') => {
+                self.set_volume(Amount::Delta(self.volume_step))
+            }
+            KeyCode::Char('-') | KeyCode::Char('_') => {
+                self.set_volume(Amount::Delta(-self.volume_step))
+            }
+            _ => {}
+        }
+    }
+
     fn key_info(&mut self, _key: KeyEvent) {
         self.mode = Mode::Normal;
         self.info_track = None;
@@ -1158,8 +1502,12 @@ impl App {
             return;
         }
         self.lyrics_id = Some(track.id.clone());
-        self.lyrics = LyricsState::Loading;
         self.lyrics_scroll = 0;
+        if track.is_stream() {
+            self.lyrics = LyricsState::Missing;
+            return;
+        }
+        self.lyrics = LyricsState::Loading;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = lyrics::fetch(&track);
@@ -1171,12 +1519,28 @@ impl App {
     }
 
     fn sync_cover(&mut self) {
-        if self.mode != Mode::LyricsArtwork || self.play_state == PlayState::Stopped {
+        let normal = self.mode == Mode::Normal;
+        // The queue panel on the right is visible on every list view, so keep
+        // its cover in sync there too. Without the panel, only the full Queue
+        // view (the narrow-window fallback) still needs one.
+        let queue_panel = normal && self.queue_sidebar && !self.lyrics_panel;
+        let queue_view = normal && self.view == View::Queue;
+        if self.mode != Mode::LyricsArtwork && !queue_panel && !queue_view {
+            return;
+        }
+        if self.mode == Mode::LyricsArtwork && self.play_state == PlayState::Stopped {
             return;
         }
         let Some(id) = self.now_track().map(|track| track.id.clone()) else {
             return;
         };
+        if self.now_track().is_some_and(Track::is_stream) {
+            self.cover_id = Some(id);
+            self.cover = None;
+            self.cover_thumb = None;
+            self.cover_loading = false;
+            return;
+        }
         if self.cover_id.as_ref() == Some(&id) {
             return;
         }
@@ -1497,6 +1861,9 @@ impl App {
             Command::Album(None) => self.go_album(),
             Command::PlaylistSearch(q) => self.start_collection_search(q, Kind::Playlist),
             Command::Lyrics => self.lyrics_panel = !self.lyrics_panel,
+            Command::WorldRadio => self.open_radio(),
+            Command::Visualizer => self.toggle_visualizer(),
+            Command::VisualizerMode => self.next_visualizer(),
             Command::Help => self.open_help(),
         }
     }
@@ -1998,6 +2365,62 @@ impl App {
             }
             AppEvent::Audio { id, result } => self.on_audio(id, result),
             AppEvent::Stream { id, result } => self.on_stream(id, result),
+            AppEvent::RadioCountries { generation, result } => {
+                if generation != self.radio_countries_gen {
+                    return;
+                }
+                self.radio_browser.countries_loading = false;
+                match result {
+                    Ok(countries) => {
+                        let had_selection = self.radio_browser.country_state.selected().is_some();
+                        self.radio_browser.countries = countries;
+                        if !had_selection && !self.radio_browser.countries.is_empty() {
+                            self.radio_browser.country_state.select(Some(0));
+                        }
+                    }
+                    Err(error) => self.error(format!("Radio countries: {error}")),
+                }
+            }
+            AppEvent::RadioTags { generation, result } => {
+                if generation != self.radio_tags_gen {
+                    return;
+                }
+                self.radio_browser.tags_loading = false;
+                match result {
+                    Ok(tags) => {
+                        let had_selection = self.radio_browser.tag_state.selected().is_some();
+                        self.radio_browser.tags = tags;
+                        if !had_selection && !self.radio_browser.tags.is_empty() {
+                            self.radio_browser.tag_state.select(Some(0));
+                        }
+                    }
+                    Err(error) => self.error(format!("Radio genres: {error}")),
+                }
+            }
+            AppEvent::RadioStations { generation, result } => {
+                if generation != self.radio_stations_gen {
+                    return;
+                }
+                self.radio_browser.stations_loading = false;
+                match result {
+                    Ok(stations) if stations.is_empty() => {
+                        self.radio_browser.stations = stations;
+                        self.radio_browser.station_state.select(None);
+                        self.info(format!(
+                            "No stations found for {}",
+                            self.radio_browser.filter.label()
+                        ));
+                    }
+                    Ok(stations) => {
+                        let n = stations.len();
+                        let label = self.radio_browser.filter.label();
+                        self.radio_browser.stations = stations;
+                        self.radio_browser.station_state.select(Some(0));
+                        self.info(format!("{n} stations · {label}"));
+                    }
+                    Err(error) => self.error(format!("Radio stations: {error}")),
+                }
+            }
             AppEvent::Player(generation, pe) => {
                 if generation == self.player_gen {
                     self.on_player(pe);
@@ -2157,13 +2580,26 @@ impl App {
         });
     }
 
-    fn load_track(&mut self, id: &str, duration: Option<u32>) {
+    fn load_track(&mut self, track: &Track) {
+        /* Live radio bypasses yt-dlp entirely: mpv can open the stream URL. */
+        if let Some(url) = track.stream_url.clone() {
+            self.want = Some(track.id.clone());
+            let _ = self.ensure_player();
+            let result = self.with_player(|p| p.load_with_agent(&url, Some(player::RADIO_UA)));
+            self.want = None;
+            if let Err(e) = result {
+                self.play_state = PlayState::Stopped;
+                self.error(format!("Playback failed: {e:#}"));
+            }
+            return;
+        }
+        let id = &track.id;
         self.want = Some(id.to_string());
         /* boot mpv while the stream URL resolves */
         let _ = self.ensure_player();
         match player::cached_audio(id) {
             Some(path) => self.on_audio(id.to_string(), Ok(path)),
-            None if self.audio.should_download(duration) => self.fetch_audio(id),
+            None if self.audio.should_download(track.duration) => self.fetch_audio(id),
             None => self.resolve_stream(id),
         }
     }
@@ -2231,6 +2667,9 @@ impl App {
         let Some(next) = self.current.and_then(|c| self.queue.get(c + 1)) else {
             return;
         };
+        if next.is_stream() {
+            return;
+        }
         let id = next.id.clone();
         if !self.audio.should_download(next.duration) {
             let audio = self.audio.clone();
@@ -2263,7 +2702,7 @@ impl App {
         };
         self.duration = track.duration.map_or(0.0, f64::from);
         self.info(format!("♪ {}", track.label()));
-        self.load_track(&track.id, track.duration);
+        self.load_track(&track);
     }
 
     fn play_default(&mut self) {
@@ -2375,7 +2814,7 @@ impl App {
         self.position = 0.0;
         self.duration = track.duration.map_or(0.0, f64::from);
         self.info(format!("♪ {}", track.label()));
-        self.load_track(&track.id, track.duration);
+        self.load_track(&track);
     }
 
     fn set_pause(&mut self, pause: bool) {
@@ -3004,6 +3443,7 @@ mod tests {
             artists: Vec::new(),
             album: None,
             duration: Some(100),
+            stream_url: None,
         }
     }
 
@@ -3337,6 +3777,7 @@ mod tests {
 
     #[test]
     fn playlist_drill_in() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("drift-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::env::set_var("DRIFT_CONFIG_DIR", &dir);
@@ -3356,7 +3797,6 @@ mod tests {
             .playlists
             .insert("other".into(), vec![track("ddddddddddd", "D")]);
 
-        press(&mut app, KeyCode::Tab);
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.view, View::Playlists);
         assert!(!app.in_playlist());
@@ -3503,6 +3943,86 @@ mod tests {
             "Seek position is out of range"
         );
         app.play_state = PlayState::Stopped;
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn radio_browser_keys_and_events() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("drift-radio-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("DRIFT_CONFIG_DIR", &dir);
+        std::env::set_var("DRIFT_STATE_DIR", &dir);
+
+        let (tx, _rx) = mpsc::channel();
+        let mut app = App::new(tx);
+        // Block the eager loaders: tests must stay offline.
+        app.radio_browser.countries_loading = true;
+        app.radio_browser.tags_loading = true;
+        app.radio_browser.stations_loading = true;
+
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(app.mode, Mode::Radio);
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!(app.radio_browser.tab, radio::Tab::Tags);
+        press(&mut app, KeyCode::Char('1'));
+        assert_eq!(app.radio_browser.tab, radio::Tab::Countries);
+
+        let gen = app.radio_countries_gen;
+        app.on_event(AppEvent::RadioCountries {
+            generation: gen,
+            result: Ok(vec![radio::Country {
+                name: "Norway".into(),
+                code: "NO".into(),
+                region: "Europe".into(),
+                station_count: 42,
+            }]),
+        });
+        assert_eq!(app.radio_browser.countries.len(), 1);
+        assert!(!app.radio_browser.countries_loading);
+        assert_eq!(app.radio_browser.country_state.selected(), Some(0));
+
+        let gen = app.radio_tags_gen;
+        app.on_event(AppEvent::RadioTags {
+            generation: gen,
+            result: Ok(vec![radio::Tag {
+                name: "jazz".into(),
+                station_count: 12,
+            }]),
+        });
+        assert_eq!(app.radio_browser.tags.len(), 1);
+
+        let gen = app.radio_stations_gen;
+        app.on_event(AppEvent::RadioStations {
+            generation: gen,
+            result: Ok(vec![radio::Station {
+                name: "Good FM".into(),
+                url: "https://radio.example/live".into(),
+                country: "Norway".into(),
+                country_code: "NO".into(),
+                state: "Oslo".into(),
+                tags: "jazz".into(),
+                codec: "MP3".into(),
+                bitrate: 128,
+                votes: 10,
+                homepage: String::new(),
+            }]),
+        });
+        assert_eq!(app.radio_browser.stations.len(), 1);
+        assert!(!app.radio_browser.stations_loading);
+
+        press(&mut app, KeyCode::Char('l'));
+        assert_eq!(app.radio_browser.focus, radio::Focus::Stations);
+        press(&mut app, KeyCode::Char('/'));
+        assert!(app.radio_browser.searching);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.radio_browser.search_buf, "j");
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.radio_browser.searching);
+
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(app.mode, Mode::Normal);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

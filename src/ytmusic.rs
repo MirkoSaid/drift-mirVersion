@@ -423,6 +423,7 @@ fn parse_item(item: &Value) -> Option<Track> {
         artists,
         album,
         duration,
+        stream_url: None,
     })
 }
 
@@ -555,6 +556,7 @@ fn parse_panel_item(item: &Value) -> Option<Track> {
         artists,
         album,
         duration,
+        stream_url: None,
     })
 }
 
@@ -638,6 +640,7 @@ pub fn parse_ytdlp_lines(text: &str) -> Vec<Track> {
                 artists,
                 album: None,
                 duration,
+                stream_url: None,
             })
         })
         .filter(|t| seen.insert(t.id.clone()))

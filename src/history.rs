@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{is_valid_id, Track};
+use crate::model::Track;
 use crate::store::{state_base, write_atomic};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37,7 +37,7 @@ impl History {
                 let mut history: Self = serde_json::from_str(&text)
                     .with_context(|| format!("invalid history file {}", path.display()))?;
                 history.entries.retain(|id, entry| {
-                    is_valid_id(id) && entry.track.id == *id && entry.play_count > 0
+                    entry.track.is_valid() && entry.track.id == *id && entry.play_count > 0
                 });
                 history.base = history.entries.clone();
                 Ok(history)
@@ -71,7 +71,7 @@ impl History {
     }
 
     fn record_at(&mut self, track: &Track, last_played: u64) {
-        if !is_valid_id(&track.id) {
+        if !track.is_valid() {
             return;
         }
         let entry = self
@@ -166,6 +166,7 @@ mod tests {
             artists: Vec::new(),
             album: None,
             duration: Some(180),
+            stream_url: None,
         }
     }
 

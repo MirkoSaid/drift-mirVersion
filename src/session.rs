@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{is_valid_id, Track};
+use crate::model::Track;
 use crate::store::write_atomic;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -81,12 +81,12 @@ impl Session {
         // removed before it.
         if let Some(current) = self.current {
             if current < self.queue.len() {
-                if is_valid_id(&self.queue[current].id) {
+                if self.queue[current].is_valid() {
                     self.current = Some(
                         self.queue
                             .iter()
                             .take(current)
-                            .filter(|t| is_valid_id(&t.id))
+                            .filter(|t| t.is_valid())
                             .count(),
                     );
                 } else {
@@ -95,7 +95,7 @@ impl Session {
                 }
             }
         }
-        self.queue.retain(|t| is_valid_id(&t.id));
+        self.queue.retain(|t| t.is_valid());
         if !self.position.is_finite() || self.position < 0.0 {
             self.position = 0.0;
         }
@@ -130,6 +130,7 @@ mod tests {
             artists: Vec::new(),
             album: None,
             duration: Some(200),
+            stream_url: None,
         }
     }
 

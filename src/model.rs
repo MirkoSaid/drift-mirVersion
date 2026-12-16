@@ -12,11 +12,32 @@ pub struct Track {
     pub album: Option<String>,
     #[serde(default)]
     pub duration: Option<u32>,
+    /* direct HTTP(S) URL for live radio; YouTube tracks leave this unset */
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_url: Option<String>,
 }
 
 impl Track {
     pub fn url(&self) -> String {
-        format!("https://music.youtube.com/watch?v={}", self.id)
+        match &self.stream_url {
+            Some(url) => url.clone(),
+            None => format!("https://music.youtube.com/watch?v={}", self.id),
+        }
+    }
+
+    pub fn is_stream(&self) -> bool {
+        self.stream_url.is_some()
+    }
+
+    /// YouTube ids and direct stream URLs are both valid queue/history keys.
+    /// A stream track must carry the same URL as its id and a YouTube track
+    /// must not be mistaken for one.
+    pub fn is_valid(&self) -> bool {
+        if self.is_stream() {
+            self.stream_url.as_deref() == Some(self.id.as_str()) && is_http_url(&self.id)
+        } else {
+            is_valid_id(&self.id)
+        }
     }
 
     /* Individual artists: the structured list if we have one, else a guess
@@ -119,6 +140,15 @@ pub fn is_valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_http_url(value: &str) -> bool {
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return false;
+    };
+    matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+        && !rest.is_empty()
+        && !rest.starts_with('/')
 }
 
 pub fn parse_clock(s: &str) -> Option<f64> {
@@ -240,6 +270,7 @@ mod tests {
             artists: vec!["Blood, Sweat & Tears".into()],
             album: None,
             duration: None,
+            stream_url: None,
         };
         assert_eq!(t.artist_names(), ["Blood, Sweat & Tears"]);
         t.artists.clear();
@@ -251,5 +282,39 @@ mod tests {
         assert!(is_valid_id("dQw4w9WgXcQ"));
         assert!(!is_valid_id("short"));
         assert!(!is_valid_id("dQw4w9WgXc&"));
+    }
+
+    #[test]
+    fn stream_tracks_have_valid_ids() {
+        let stream = Track {
+            id: "https://radio.example/live".into(),
+            title: "Radio".into(),
+            artist: "Norway".into(),
+            artists: vec![],
+            album: None,
+            duration: None,
+            stream_url: Some("https://radio.example/live".into()),
+        };
+        assert!(stream.is_valid());
+        assert_eq!(stream.url(), "https://radio.example/live");
+        let mismatched = Track {
+            stream_url: Some("https://other.example/live".into()),
+            ..stream.clone()
+        };
+        assert!(!mismatched.is_valid());
+        let youtube = Track {
+            id: "dQw4w9WgXcQ".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            artists: vec![],
+            album: None,
+            duration: None,
+            stream_url: None,
+        };
+        assert!(youtube.is_valid());
+        assert_eq!(
+            youtube.url(),
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
     }
 }

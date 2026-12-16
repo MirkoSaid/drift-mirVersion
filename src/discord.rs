@@ -22,7 +22,7 @@ struct Presence {
     title: String,
     artist: String,
     album: Option<String>,
-    cover: String,
+    cover: Option<String>,
     url: String,
     paused: bool,
     start: i64,
@@ -92,7 +92,8 @@ impl Discord {
             title: track.title.clone(),
             artist: track.artist.clone(),
             album: track.album.clone(),
-            cover: format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", track.id),
+            cover: (!track.is_stream())
+                .then(|| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", track.id)),
             url: track.url(),
             paused,
             start,
@@ -149,7 +150,10 @@ fn send(client: &mut DiscordIpcClient, msg: &Msg) -> bool {
     match msg {
         Msg::Clear => client.clear_activity().is_ok(),
         Msg::Show(p) => {
-            let mut assets = Assets::new().large_image(&p.cover);
+            let mut assets = Assets::new();
+            if let Some(cover) = &p.cover {
+                assets = assets.large_image(cover);
+            }
             if let Some(album) = &p.album {
                 assets = assets.large_text(album);
             }

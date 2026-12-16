@@ -63,7 +63,9 @@ mod imp {
             let id = track.map(|t| t.id.as_str());
             if id != self.track.as_deref() {
                 self.track = id.map(str::to_string);
-                let cover = track.map(|t| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", t.id));
+                let cover = track
+                    .filter(|t| !t.is_stream())
+                    .map(|t| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", t.id));
                 let meta = match track {
                     Some(t) => MediaMetadata {
                         title: Some(t.title.as_str()),

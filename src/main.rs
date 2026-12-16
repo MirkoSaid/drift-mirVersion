@@ -10,15 +10,17 @@ mod lyrics;
 mod model;
 mod mpris;
 mod player;
+mod radio;
 mod session;
 mod store;
 mod sys;
 mod ui;
+mod visualizer;
 mod ytmusic;
 
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event};
@@ -156,10 +158,17 @@ fn event_loop(
     app: &mut App,
     rx: &mpsc::Receiver<AppEvent>,
 ) -> Result<()> {
+    let mut last_slow_tick = Instant::now();
     while !app.should_quit {
         terminal.draw(|f| ui::draw(f, app))?;
 
-        if event::poll(Duration::from_millis(100))? {
+        // An active visualizer needs a much faster redraw than the regular UI.
+        let poll = if app.visualizer_active() {
+            Duration::from_millis(20)
+        } else {
+            Duration::from_millis(100)
+        };
+        if event::poll(poll)? {
             if let Event::Key(key) = event::read()? {
                 app.on_key(key);
             }
@@ -167,7 +176,12 @@ fn event_loop(
         while let Ok(ev) = rx.try_recv() {
             app.on_event(ev);
         }
-        app.on_tick();
+        app.visualizer_tick();
+        let now = Instant::now();
+        if now.duration_since(last_slow_tick) >= Duration::from_millis(100) {
+            app.on_tick();
+            last_slow_tick = now;
+        }
     }
     Ok(())
 }

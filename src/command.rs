@@ -53,6 +53,9 @@ pub enum Command {
     Album(Option<String>),
     PlaylistSearch(String),
     Lyrics,
+    WorldRadio,
+    Visualizer,
+    VisualizerMode,
     Help,
 }
 
@@ -94,6 +97,9 @@ pub const COMMAND_NAMES: &[&str] = &[
     "album",
     "playlist",
     "lyrics",
+    "worldradio",
+    "visualizer",
+    "visualizermode",
     "help",
 ];
 
@@ -221,6 +227,9 @@ pub fn parse(line: &str) -> Result<Option<Command>, String> {
             PlaylistSearch(arg.to_string())
         }
         "lyrics" | "ly" => Lyrics,
+        "worldradio" | "world" | "stations" | "browser" => WorldRadio,
+        "visualizer" | "vis" => Visualizer,
+        "visualizermode" | "vismode" => VisualizerMode,
         "help" | "h" => Help,
         other => return Err(format!("unknown command: :{other}  (try :help)")),
     };
@@ -303,6 +312,12 @@ mod tests {
         assert_eq!(parse("lyrics"), Ok(Some(Command::Lyrics)));
         assert_eq!(parse("similar"), Ok(Some(Command::Similar)));
         assert_eq!(parse(":radio"), Ok(Some(Command::Similar)));
+        assert_eq!(parse(":worldradio"), Ok(Some(Command::WorldRadio)));
+        assert_eq!(parse(":stations"), Ok(Some(Command::WorldRadio)));
+        assert_eq!(parse(":visualizer"), Ok(Some(Command::Visualizer)));
+        assert_eq!(parse(":vis"), Ok(Some(Command::Visualizer)));
+        assert_eq!(parse(":vismode"), Ok(Some(Command::VisualizerMode)));
+        assert!(COMMAND_NAMES.contains(&"visualizer"));
         assert_eq!(parse("album"), Ok(Some(Command::Album(None))));
         assert_eq!(
             parse("album daft punk"),

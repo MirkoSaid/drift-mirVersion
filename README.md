@@ -29,6 +29,7 @@ Search, queue and play music with no account, no login and no browser.
 - [Usage](#usage)
 - [Keybinds](#keybinds)
 - [Commands](#commands)
+  - [World radio](#world-radio)
 - [Lyrics](#lyrics)
 - [MPRIS and playerctl](#mpris-and-playerctl)
 - [Configuration](#configuration)
@@ -46,9 +47,11 @@ Search, queue and play music with no account, no login and no browser.
 
 - Vim-style keybinds: `j`/`k`, `gg`/`ge`, counts like `5j`, and `:` for the command line
 - Synced lyrics in a side panel or fullscreen, with the current line filled in as it's sung, plus a cover art view with track details and progress
-- Queue and playlists. Build a queue, save and reorder playlists, or import any YouTube / YouTube Music playlist by URL
+- Queue and playlists, with Up next in the queue panel on the left and the current song's cover art in its own block below it, while the song list and its tabs stay on the right. Build a queue, save and reorder playlists, or import any YouTube / YouTube Music playlist by URL
 - Listening history: Recently Played and Most Played tabs, with persistent play counts
 - Discovery: `ga` for an artist's songs, `gs` for similar songs, `gb` for the album, and `:album` / `:playlist` to search for albums and playlists
+- World radio browser (`R`): browse stations by country or genre, search by name, sort by votes/listens/trend/name, and play live HTTP(S) streams directly through mpv
+- Audio visualizers (`Ctrl-V`): thirty-three Cliamp-inspired modes reacting to the system audio captured from the default sink monitor with `parec`, coloured by the terminal/Omarchy theme; rotate them with `V`
 - A song menu (`G`) to play a song, queue it, add it to a playlist, jump to the artist or see its info
 - A command palette (`:search`, `:seek`, `:vol`, `:import` and more) with completion and history
 - Your queue and position are restored the next time you start Drift
@@ -145,6 +148,9 @@ These are the defaults. You can change them, see [Custom keys](#custom-keys).
 | `a` `A` `P` | queue the song / queue all results / play all results |
 | `dd` `x` | remove from queue or playlist |
 | `J` `K` | move a queue or playlist item down / up |
+| `Shift+R` | open the world radio browser (`Esc` closes it) |
+| `Ctrl-V` | toggle the visualizer in the lower half of the song list |
+| `V` | rotate the thirty-three visualizer modes |
 | `G` | song menu |
 | `ga` | go to the artist |
 | `gs` | see similar songs |
@@ -183,12 +189,28 @@ Press `:` to open the command line. Most commands have short aliases (`:vol`, `:
 | `:album [query]` | open the selected song's album, or search albums |
 | `:playlist query` | search YouTube Music playlists |
 | `:similar` | songs similar to the selected one (also `:radio`) |
+| `:worldradio` | open the world radio browser (also `:stations`; `Shift+R`) |
+| `:visualizer` `:vismode` | toggle the visualizer / switch to the next mode (also `:vis`, `:visualizermode`) |
 | `:artist` | songs by the selected song's artist |
 | `:results` `:queue` `:playlists` | switch view |
 | `:lyrics` | toggle the lyrics panel |
 | `:quit` | quit |
 
 `:save` refuses to overwrite an existing playlist. Use `:save!` to replace it or `:append` to add to the end of it.
+
+### World radio
+
+Press `Shift+R` to turn the regular song list into a world radio browser. The left pane switches between countries (`1`) and genres/tags (`2`); the right pane lists stations from the [Radio Browser](https://www.radio-browser.info/) directory. `Enter` drills into a country or genre and then plays the highlighted station. Played stations join Drift's history, can be queued with `a` and saved in playlists just like songs, but live streams cannot be downloaded.
+
+Inside the radio browser: `j`/`k` move, `Tab` or `←`/`→` switch panes, `/` searches station names, `s` cycles the sort order (Most Voted, Most Listened, Trending, By Name, Random), `r` refreshes the current pane, `a` queues a station and `Esc` or `Shift+R` returns to the normal view. Playback keys (`Space`, `n`/`N`, `+`/`-`) keep working.
+
+### Visualizers
+
+Press `Ctrl-V` to put a visualizer in the lower half of the right-hand song list; the list continues above it. `V` cycles the thirty-three modes: Bars, BarsDot, ClassicPeak, Columns, Wave, Scope, Retro, Mirror, Pulse, Stereo, Rain, Bricks, Scatter, Matrix, Binary, Sakura, Bubbles, Firework, Heartbeat, ClassicLED, BarsOutline, Flame, Logo, Terrain, Butterfly, Ascii, Firefly, Mosaic, Sand, Geyser, RedSector, YinYang and Ethereal. The visualizer is available in every view except the playlist browser (when no playlist is open), and is hidden again with `Ctrl-V`.
+
+The visualizer only uses the terminal's named colours (the accent from your config plus the theme's yellow and red), so switching the system theme recolours it along with the rest of Drift.
+
+Audio is read from the monitor of the default PulseAudio/PipeWire sink with `parec` (from `pulseaudio-utils` / `pipewire-pulse`), so the visualization reacts to whatever is playing on the system. If `pactl` or `parec` is unavailable, Drift falls back to a synthetic signal. Capturing starts only while the visualizer is enabled and stops when Drift exits.
 
 ## Lyrics
 
@@ -202,7 +224,7 @@ Both fullscreen views keep playback controls available: `Space` to pause or resu
 
 Lyrics come from [LRCLIB](https://lrclib.net) and are only fetched while the panel or fullscreen view is open.
 
-Artwork comes from YouTube thumbnails and is only fetched when the cover view is open. Drift trims black bars and crops and resizes the image to 1000 × 1000 pixels. Terminals detected as supporting the Kitty or iTerm2 graphics protocol show the image directly; other terminals use colored half blocks for a rough preview. The cover is hidden in very short windows to leave room for track details.
+Artwork comes from YouTube thumbnails and is only fetched when the cover view or the queue panel is visible. Drift trims black bars and crops and resizes the image to 1000 × 1000 pixels. Terminals detected as supporting the Kitty or iTerm2 graphics protocol show the image directly; other terminals use colored half blocks for a rough preview. The cover is hidden in very short windows to leave room for track details.
 
 ## MPRIS and playerctl
 
@@ -318,6 +340,7 @@ A key is a character (`"x"`, `"G"`, `"/"`), a name (`space`, `enter`, `esc`, `ta
 | `menu` | `G` `menu` |
 | `go_artist` `go_similar` `go_album` `save_album` | `ga` / `gs` / `gb` / `gB` |
 | `download` `download_selected` `download_all` | `D` / `gd` / `gD` |
+| `radio` | `R` |
 | `lyrics_panel` `lyrics` | `L` / `F` |
 | `search` `command` | `/` / `:` |
 | `help` | `?` |
@@ -342,7 +365,7 @@ In the Playlists tab `seek_forward` opens the selected playlist, and `seek_back`
 
 **The lyrics panel doesn't show up.** It needs a terminal at least 70 columns wide. Make the window wider or use `F` for fullscreen lyrics.
 
-**Cover art looks blocky or is missing.** Press `F` twice from the player to open the cover view. A blocky preview means Drift couldn't detect Kitty or iTerm2 graphics support in your terminal. If you see "Cover art unavailable", the YouTube thumbnail couldn't be fetched or decoded. In very short windows, make the terminal taller to show the cover.
+**Cover art looks blocky or is missing.** Open a view with the queue panel visible (or press `F` twice from the player to open the cover view). A blocky preview means Drift couldn't detect Kitty or iTerm2 graphics support in your terminal. If you see "Cover art unavailable", the YouTube thumbnail couldn't be fetched or decoded. In very short windows, make the terminal taller to show the cover.
 
 **`drift: command not found`.** Make sure `~/.cargo/bin` is in your `$PATH`.
 

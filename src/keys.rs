@@ -50,6 +50,9 @@ pub enum Action {
     Download,
     DownloadSelected,
     DownloadAll,
+    Radio,
+    Visualizer,
+    NextVisualizer,
     Help,
     Quit,
     Back,
@@ -100,6 +103,9 @@ const DEFAULTS: &[(&str, Action, &[&str])] = &[
     ("download", Action::Download, &["D"]),
     ("download_selected", Action::DownloadSelected, &["gd"]),
     ("download_all", Action::DownloadAll, &["gD"]),
+    ("radio", Action::Radio, &["R"]),
+    ("visualizer", Action::Visualizer, &["ctrl+v"]),
+    ("visualizer_next", Action::NextVisualizer, &["V"]),
     ("help", Action::Help, &["?"]),
     ("quit", Action::Quit, &["q"]),
     ("back", Action::Back, &["backspace", "esc"]),
@@ -341,6 +347,9 @@ mod tests {
         assert_eq!(run(&map, "ctrl+d"), Some(Action::HalfPageDown));
         assert_eq!(run(&map, "G"), Some(Action::Menu));
         assert_eq!(run(&map, "Q"), Some(Action::ToggleQueueSidebar));
+        assert_eq!(run(&map, "R"), Some(Action::Radio));
+        assert_eq!(run(&map, "ctrl+v"), Some(Action::Visualizer));
+        assert_eq!(run(&map, "V"), Some(Action::NextVisualizer));
         assert_eq!(run(&map, "space"), Some(Action::Pause));
         assert!(matches!(map.lookup(&seq("g")), Lookup::Pending));
         assert!(matches!(map.lookup(&seq("gz")), Lookup::Nothing));
