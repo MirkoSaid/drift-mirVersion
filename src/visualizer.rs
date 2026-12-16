@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-pub const MODE_NAMES: [&str; 33] = [
+pub const MODE_NAMES: [&str; 32] = [
     "Bars",
     "BarsDot",
     "ClassicPeak",
@@ -37,7 +37,6 @@ pub const MODE_NAMES: [&str; 33] = [
     "ClassicLED",
     "BarsOutline",
     "Flame",
-    "Logo",
     "Terrain",
     "Butterfly",
     "Ascii",
@@ -61,21 +60,6 @@ const FFT_LARGE: usize = 4096;
 const BAR_BLOCKS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 const PEAK_GLYPHS: [char; 4] = ['⎺', '⎻', '⎼', '⎽'];
 const BRAILLE_BITS: [[u32; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
-
-/* 5x7 pixel bitmaps for C, L, I, A, M and P; bit 4 is the leftmost pixel. */
-const LOGO_GLYPHS: [[u8; 7]; 6] = [
-    [0x0E, 0x10, 0x10, 0x10, 0x10, 0x10, 0x0E],
-    [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-    [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x1F],
-    [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-    [0x11, 0x1B, 0x15, 0x11, 0x11, 0x11, 0x11],
-    [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-];
-const LOGO_LETTER_W: usize = 5;
-const LOGO_LETTER_H: usize = 7;
-const LOGO_LETTERS: usize = 6;
-const LOGO_GAP: usize = 2;
-const LOGO_TOTAL_W: usize = LOGO_LETTERS * LOGO_LETTER_W + (LOGO_LETTERS - 1) * LOGO_GAP;
 
 const MATRIX_CHARS: [char; 41] = [
     'ｦ', 'ｧ', 'ｨ', 'ｩ', 'ｪ', 'ｫ', 'ｬ', 'ｭ', 'ｮ', 'ｯ', 'ｰ', 'ｱ', 'ｲ', 'ｳ', 'ｴ', 'ｵ', 'ｶ', 'ｷ', 'ｸ',
@@ -949,13 +933,13 @@ impl Visualizer {
         let rows = self.last_rows;
         match self.mode % MODE_NAMES.len() {
             21 => self.flame.step(&bands, rows * 4, cols * 2, frame),
-            23 => self.terrain.step(&bands, cols * 2, frame),
-            27 => self.mosaic.step(&bands, rows, cols),
-            28 => self.sand.step(&bands, rows * 4, cols * 2, frame),
-            29 => self.geyser.step(&bands, rows * 4, cols * 2),
-            30 => self.red_sector.advance(&bands),
-            31 => self.yin_yang.step(dt, &bands, playing),
-            32 if playing => self.ethereal.advance(dt),
+            22 => self.terrain.step(&bands, cols * 2, frame),
+            26 => self.mosaic.step(&bands, rows, cols),
+            27 => self.sand.step(&bands, rows * 4, cols * 2, frame),
+            28 => self.geyser.step(&bands, rows * 4, cols * 2),
+            29 => self.red_sector.advance(&bands),
+            30 => self.yin_yang.step(dt, &bands, playing),
+            31 if playing => self.ethereal.advance(dt),
             _ => {}
         }
     }
@@ -989,16 +973,15 @@ impl Visualizer {
             19 => self.render_classic_led(cols, rows, accent),
             20 => self.render_bars_outline(cols, rows, accent),
             21 => self.render_flame(cols, rows, accent),
-            22 => self.render_logo(cols, rows, accent),
-            23 => self.render_terrain(cols, rows, accent),
-            24 => self.render_butterfly(cols, rows, accent),
-            25 => self.render_ascii(cols, rows, accent),
-            26 => self.render_firefly(cols, rows, accent),
-            27 => self.render_mosaic(cols, rows, accent),
-            28 => self.render_sand(cols, rows, accent),
-            29 => self.render_geyser(cols, rows, accent),
-            30 => self.render_red_sector(cols, rows, accent),
-            31 => self.render_yin_yang(cols, rows, accent),
+            22 => self.render_terrain(cols, rows, accent),
+            23 => self.render_butterfly(cols, rows, accent),
+            24 => self.render_ascii(cols, rows, accent),
+            25 => self.render_firefly(cols, rows, accent),
+            26 => self.render_mosaic(cols, rows, accent),
+            27 => self.render_sand(cols, rows, accent),
+            28 => self.render_geyser(cols, rows, accent),
+            29 => self.render_red_sector(cols, rows, accent),
+            30 => self.render_yin_yang(cols, rows, accent),
             _ => self.render_ethereal(cols, rows, accent),
         }
     }
@@ -2082,63 +2065,6 @@ impl Visualizer {
             }
         }
         c.lines(accent)
-    }
-
-    fn render_logo(&self, cols: usize, rows: usize, accent: Color) -> Vec<Line<'static>> {
-        let dot_rows = rows * 4;
-        let dot_cols = cols * 2;
-        let mut grid = vec![false; dot_rows * dot_cols];
-        let scale_x = (dot_cols / LOGO_TOTAL_W).max(1);
-        let scale_y = ((dot_rows * 3 / 4) / LOGO_LETTER_H).max(1);
-        let rendered_w = LOGO_TOTAL_W * scale_x;
-        let rendered_h = LOGO_LETTER_H * scale_y;
-        let offset_x = (dot_cols as isize - rendered_w as isize) / 2;
-        let base_offset_y = (dot_rows as isize - rendered_h as isize) / 2;
-        let frame = self.anim_frame();
-        let bands = self.bands();
-        let letter_band = [0usize, 2, 4, 5, 7, 9];
-
-        for li in 0..LOGO_LETTERS {
-            let mut energy = 0.0;
-            if !bands.is_empty() {
-                let mut idx = letter_band[li];
-                if idx >= bands.len() {
-                    idx = idx * (bands.len() - 1) / (DEFAULT_BANDS - 1);
-                }
-                energy = bands[idx];
-            }
-            let wave = (frame as f64 * 0.06 + li as f64 * 0.9).sin() * 1.5;
-            let bounce = (energy * base_offset_y as f64 * 0.3 + wave) as isize;
-            let letter_x = offset_x + (li * (LOGO_LETTER_W + LOGO_GAP) * scale_x) as isize;
-            let letter_y = base_offset_y - bounce;
-            let fill = energy * energy * 0.75 + 0.15;
-            for py in 0..LOGO_LETTER_H {
-                let bits = LOGO_GLYPHS[li][py];
-                for px in 0..LOGO_LETTER_W {
-                    if bits & (1 << (LOGO_LETTER_W - 1 - px)) == 0 {
-                        continue;
-                    }
-                    for sy in 0..scale_y {
-                        for sx in 0..scale_x {
-                            let dx = letter_x + (px * scale_x + sx) as isize;
-                            let dy = letter_y + (py * scale_y + sy) as isize;
-                            if dx < 0
-                                || dy < 0
-                                || dx >= dot_cols as isize
-                                || dy >= dot_rows as isize
-                            {
-                                continue;
-                            }
-                            if scatter(li, py * scale_y + sy, px * scale_x + sx, frame) > fill {
-                                continue;
-                            }
-                            grid[dy as usize * dot_cols + dx as usize] = true;
-                        }
-                    }
-                }
-            }
-        }
-        pack_braille(&grid, dot_cols, cols, rows, accent)
     }
 
     fn render_terrain(&mut self, cols: usize, rows: usize, accent: Color) -> Vec<Line<'static>> {
@@ -5263,7 +5189,7 @@ mod tests {
     fn yin_yang_strip_track_renders() {
         let mut vis = Visualizer::new();
         vis.enabled = true;
-        vis.mode = 31;
+        vis.mode = 30;
         for i in 0..vis.bands_len() {
             vis.set_band(i, 0.6);
         }

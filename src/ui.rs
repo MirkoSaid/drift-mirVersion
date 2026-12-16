@@ -2400,7 +2400,7 @@ const HELP_PLAY: HelpEntries = &[
     ("s  r", "toggle shuffle / cycle repeat"),
     (
         "Ctrl-V  V",
-        "toggle the audio visualizer / rotate its 33 modes (audio from the system monitor)",
+        "toggle the audio visualizer / rotate its 32 modes (audio from the system monitor)",
     ),
     (
         "L  F",

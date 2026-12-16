@@ -206,7 +206,7 @@ Inside the radio browser: `j`/`k` move, `Tab` or `←`/`→` switch panes, `/` s
 
 ### Visualizers
 
-Press `Ctrl-V` to put a visualizer in the lower half of the right-hand song list; the list continues above it. `V` cycles the thirty-three modes: Bars, BarsDot, ClassicPeak, Columns, Wave, Scope, Retro, Mirror, Pulse, Stereo, Rain, Bricks, Scatter, Matrix, Binary, Sakura, Bubbles, Firework, Heartbeat, ClassicLED, BarsOutline, Flame, Logo, Terrain, Butterfly, Ascii, Firefly, Mosaic, Sand, Geyser, RedSector, YinYang and Ethereal. The visualizer is available in every view except the playlist browser (when no playlist is open), and is hidden again with `Ctrl-V`.
+Press `Ctrl-V` to put a visualizer in the lower half of the right-hand song list; the list continues above it. `V` cycles the thirty-two modes: Bars, BarsDot, ClassicPeak, Columns, Wave, Scope, Retro, Mirror, Pulse, Stereo, Rain, Bricks, Scatter, Matrix, Binary, Sakura, Bubbles, Firework, Heartbeat, ClassicLED, BarsOutline, Flame, Terrain, Butterfly, Ascii, Firefly, Mosaic, Sand, Geyser, RedSector, YinYang and Ethereal. The visualizer is available in every view except the playlist browser (when no playlist is open), and is hidden again with `Ctrl-V`.
 
 The visualizer only uses the terminal's named colours (the accent from your config plus the theme's yellow and red), so switching the system theme recolours it along with the rest of Drift.
 

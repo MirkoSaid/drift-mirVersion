@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Thirty-three audio visualizers from Cliamp (`Ctrl-V` toggles, `V` rotates):
+- Thirty-two audio visualizers from Cliamp (`Ctrl-V` toggles, `V` rotates):
   Bars, BarsDot, ClassicPeak, Columns, Wave, Scope, Retro, Mirror, Pulse,
   Stereo, Rain, Bricks, Scatter, Matrix, Binary, Sakura, Bubbles, Firework,
-  Heartbeat, ClassicLED, BarsOutline, Flame, Logo, Terrain, Butterfly, Ascii,
+  Heartbeat, ClassicLED, BarsOutline, Flame, Terrain, Butterfly, Ascii,
   Firefly, Mosaic, Sand, Geyser, RedSector, YinYang and Ethereal. They occupy
   the lower half of the right-hand list in every view except the playlist
   browser. Audio is tapped from the default sink monitor with `parec`, with a
